@@ -1,0 +1,18 @@
+# Build output
+/bin/
+/dist/
+*.exe
+
+# Test output
+cover.out
+*.test
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local secrets and kubeconfigs never belong in git
+*.kubeconfig
+.env

@@ -1,0 +1,39 @@
+# golangci-lint v2 configuration. Docs: https://golangci-lint.run/docs/configuration/
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  # "standard" = errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose      # HTTP response bodies must be closed (matters for pkg/secscan)
+    - errorlint      # wrap/compare errors with %w, errors.Is/As
+    - gosec          # security issues (also run standalone in CI later)
+    - misspell
+    - noctx          # HTTP requests must carry a context
+    - revive         # style: exported names documented, naming
+    - unconvert
+    - usestdlibvars  # http.MethodGet instead of "GET", etc.
+  settings:
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: error-strings
+        - name: error-return
+        - name: receiver-naming
+  exclusions:
+    presets:
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/vladyslav-krutii/secscan-operator
