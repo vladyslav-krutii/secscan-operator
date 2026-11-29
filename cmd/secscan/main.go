@@ -1,14 +1,22 @@
 // Command secscan is the command-line client for the SecScan API.
 //
-// Phase 0 only prints the version; the scan command arrives in Phase 1.
+// All logic is in internal/cli; main only wires up the process: arguments,
+// stdout/stderr, Ctrl+C and the exit code.
 package main
 
 import (
-	"fmt"
+	"context"
+	"os"
+	"os/signal"
 
-	"github.com/vladyslav-krutii/secscan-operator/internal/version"
+	"github.com/vladyslav-krutii/secscan-operator/internal/cli"
 )
 
 func main() {
-	fmt.Println("secscan", version.String())
+	// Ctrl+C cancels the context, so an in-flight scan or backoff wait
+	// stops cleanly instead of the process being killed mid-request.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := cli.Execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }

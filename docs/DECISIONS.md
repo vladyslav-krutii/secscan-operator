@@ -1,50 +1,121 @@
-# Decisions
+# Рішення
 
-Short records: what was decided, why, and what was rejected. Newest phase
-at the bottom. A decision can be superseded later; then it is marked, not
-deleted.
+Короткі записи: що вирішили, чому і що відкинули. Новіша фаза — нижче.
+Якщо рішення пізніше змінюється, його позначаємо «замінено», а не видаляємо.
 
-## Phase 0 — scaffold
+## Фаза 0 — каркас
 
-### D0.1 Go 1.27, exact toolchain pinned in `go.mod`
-`go 1.27` is the language version; `toolchain go1.27.4` pins the exact
-compiler. CI reads it via `setup-go` `go-version-file: go.mod`, so local
-builds and CI use the same compiler. A newer local Go downloads 1.27.4
-automatically (`GOTOOLCHAIN=auto`, the default).
+### D0.1 Go 1.27, точний toolchain зафіксований у `go.mod`
+`go 1.27` — версія мови; `toolchain go1.27.4` фіксує точний компілятор.
+CI читає його через `setup-go` `go-version-file: go.mod`, тож локально й у
+CI той самий компілятор. Новіший Go локально сам завантажить 1.27.4
+(`GOTOOLCHAIN=auto`, за замовчуванням).
 
-### D0.2 Module path = GitHub path
-`github.com/vladyslav-krutii/secscan-operator`, so `go install
-github.com/vladyslav-krutii/secscan-operator/cmd/secscan@latest` works.
+### D0.2 Шлях модуля = шлях на GitHub
+`github.com/vladyslav-krutii/secscan-operator`, щоб працювало
+`go install github.com/vladyslav-krutii/secscan-operator/cmd/secscan@latest`.
 
-### D0.3 Layout
-- `cmd/secscan` — the CLI binary (Phase 1). The operator binary will be
-  `cmd/main.go` as kubebuilder generates it (Phase 2).
-- `pkg/secscan` — the API client, **public** (`pkg/`) because other tools may
-  import it.
-- `internal/` — code no other module may import (version info now).
-- `hack/` — dev helper programs (kubebuilder convention).
+### D0.3 Структура
+- `cmd/secscan` — бінарник CLI. Бінарник оператора буде `cmd/main.go`, як
+  його генерує kubebuilder (Фаза 2).
+- `pkg/secscan` — API-клієнт, **публічний** (`pkg/`), бо його можуть
+  імпортувати інші інструменти.
+- `internal/` — код, який інший модуль імпортувати не може (CLI, версія).
+- `hack/` — допоміжні dev-програми (конвенція kubebuilder).
 
-### D0.4 Hand-written scaffold now, kubebuilder in Phase 2
-`kubebuilder init` refuses to run in a directory with existing Go code, and
-Phase 1 (client + CLI) does not need it. In Phase 2 kubebuilder is run in a
-temporary directory and its files (`cmd/main.go`, `config/`, `api/`,
-`internal/controller/`, Makefile targets) are merged in, so the generated
-code is still recognisable as standard kubebuilder layout.
+### D0.4 Каркас вручну зараз, kubebuilder — у Фазі 2
+`kubebuilder init` відмовляється працювати в теці з наявним Go-кодом, а
+Фазі 1 (клієнт + CLI) він не потрібен. У Фазі 2 kubebuilder запускається в
+тимчасовій теці, а його файли (`cmd/main.go`, `config/`, `api/`,
+`internal/controller/`, цілі Makefile) переносяться сюди — структура
+лишається впізнавано «стандартною kubebuilder».
 
-### D0.5 Makefile works on Windows too
-I develop on Windows (PowerShell), CI runs on Linux. Recipes are plain
-commands without `grep`/`awk`/`2>/dev/null`; `make help` is a small Go
-program (`hack/help`) instead of the usual awk one-liner.
+### D0.5 Makefile працює і на Windows
+Розробка на Windows (PowerShell), CI — на Linux. Рецепти — звичайні команди
+без `grep`/`awk`/`2>/dev/null`; `make help` — маленька Go-програма
+(`hack/help`) замість звичного awk-однорядника. GNU make встановлено через
+scoop.
 
-### D0.6 golangci-lint v2 with a focused linter set
-`standard` set plus linters that catch real bugs in this kind of code:
-`bodyclose`, `noctx` (HTTP client), `errorlint`, `gosec`. Version pinned
-(`v2.15.0`) in CI. Rejected: `enable-all` — noisy, and new linters in a
-release would break the build without a code change.
+### D0.6 golangci-lint v2 з вибраним набором лінтерів
+Набір `standard` плюс лінтери, які ловлять реальні баги в такому коді:
+`bodyclose`, `noctx` (HTTP-клієнт), `errorlint`, `gosec`. Версія зафіксована
+(`v2.15.0`) у CI. Відкинуто: `enable-all` — шумно, і нові лінтери в новому
+релізі ламали б збірку без зміни коду.
 
-### D0.7 Minimal CI from day one
-`test` (tidy check, vet, `-race` tests, build) and `lint`. Actions pinned by
-commit SHA (same SHAs as SecScan where the action is shared), top-level
-`permissions: contents: read`, `persist-credentials: false` on checkout.
-Security scanners (gosec standalone, govulncheck, Trivy, Gitleaks),
-goreleaser and e2e come in Phase 6.
+### D0.7 Мінімальний CI з першого дня
+`test` (перевірка tidy, vet, тести з `-race`, build) і `lint`. Actions
+закріплені за commit SHA (ті самі SHA, що в SecScan, де action спільний),
+`permissions: contents: read` на рівні workflow, `persist-credentials: false`
+у checkout. Сканери безпеки (gosec окремо, govulncheck, Trivy, Gitleaks),
+goreleaser і e2e — у Фазі 6.
+
+## Фаза 1 — API-клієнт і CLI
+
+### D1.1 Як відрізнити «заблоковано політикою» від інших помилок
+SecScan повертає **HTTP 400** і для SSRF-блоку, і для звичайної помилки
+сканування (DNS не резолвиться, забагато редиректів). Єдиний публічний
+сигнал — текст: кожне повідомлення `BlockedTargetError` у
+`secscan/app/scanner.py` починається з `Blocked target:`. Клієнт перевіряє
+цей префікс (`pkg/secscan/errors.go`, `blockedPrefix`).
+
+Відкинуто: міняти SecScan (окремий статус-код чи поле `code`) — правило
+«працюємо лише через публічний API, SecScan не чіпаємо». Ризик: якщо
+SecScan змінить текст, блок стане `ErrInvalidTarget` — це *не* обхід
+захисту (сканування все одно не відбулося), лише гірша діагностика. e2e у
+Фазі 6 перевіряє цей контракт проти справжнього SecScan.
+
+### D1.2 Типізовані помилки: sentinel + `*APIError`
+`ErrBlockedByPolicy`, `ErrInvalidTarget`, `ErrRateLimited`, `ErrBusy`,
+`ErrTargetTimeout`, `ErrUnavailable`, `ErrUnexpectedResponse`. Помилка з
+відповіді — `*APIError` (статус, `detail`, `RetryAfter`), яка через `Unwrap`
+«вміщує» sentinel. Виклик перевіряє `errors.Is(err, ErrBlockedByPolicy)`, а
+за потреби дістає деталі через `errors.As`. Контролер у Фазі 3 буде
+відображати їх у conditions.
+
+### D1.3 Що повторюємо, а що ні
+Повторюємо: 429, 503, 504 і «SecScan недоступний» (відмова з'єднання).
+Не повторюємо: заблоковані й невалідні цілі (результат не зміниться), 5xx
+крім 503/504 (баг сервера — повтор нічого не дасть), скасований context.
+
+### D1.4 Backoff: експоненційний з «equal jitter», Retry-After має пріоритет
+Затримки ≈ 1 с, 2 с, 4 с … до 30 с; кожна випадкова в межах [d/2, d], щоб
+багато клієнтів, які впали одночасно, не повторювали одночасно. Якщо сервер
+дав `Retry-After` довший за нашу затримку — чекаємо стільки, скільки просить
+сервер. Якщо `Retry-After` довший за `Backoff.Max` (наприклад, 60 с при
+вичерпаному ліміті) — клієнт **не блокується**, а одразу повертає помилку з
+`RetryAfter`: оператор зробить `RequeueAfter`, і worker не простоює.
+
+### D1.5 Клієнтський rate limiter: 10/хв, burst 1
+`golang.org/x/time/rate`, токен кожні 6 с, burst 1 — збігається з лімітом
+SecScan 10/хв на клієнта (moving window). Burst 1, а не 10: з burst 10
+token bucket міг би за одне хвилинне вікно пропустити до 20 запитів і
+нарватися на 429. Один `Client` (і один limiter) спільний для всіх цілей
+оператора — у SecScan ліміт на IP, а всі запити оператора йдуть з одного
+поду.
+
+### D1.6 Захисні обмеження клієнта
+- Тайм-аут однієї спроби 30 с (SecScan сам обмежує скан 10 с).
+- Тіло відповіді читається максимум 1 MiB (`io.LimitReader`).
+- Редиректи від API **не** виконуються: SecScan ніколи не редиректить, а
+  чужий/зламаний endpoint не зможе «перекинути» оператор (наприклад, на
+  `169.254.169.254`).
+- Відповідь перевіряється: невідома оцінка чи score поза 0–100 = помилка.
+
+### D1.7 Коди виходу CLI
+`0` ок, `1` оцінка нижча за `--fail-below`, `2` помилка використання,
+`3` ціль заблокована політикою SecScan, `4` сканування не вдалося. Окремий
+код для «заблоковано» — щоб CI міг відрізнити «сайт поганий» від «ми
+неправильно націлились». Результат друкується **до** перевірки порогу, тож
+лог упалого CI-джоба показує, що саме не так.
+
+### D1.8 SARIF без сторонньої бібліотеки
+Мінімальні структури SARIF 2.1.0 вручну (`internal/cli/output.go`) —
+менше залежностей у ланцюжку постачання. Відсутній заголовок = `error`,
+кожна проблема наявного заголовка = `warning`, локація — URL, який
+сканували (вихідного файлу немає).
+
+### D1.9 cobra для CLI, логіка в `internal/cli`
+cobra — стандарт де-факто (kubectl, helm, kubebuilder). `main.go` лише
+з'єднує процес (аргументи, stdout/stderr, Ctrl+C, код виходу); команди
+тестуються в тому самому процесі через `Execute(ctx, args, out, errOut)`.
+`--timeout` — загальний бюджет команди, разом з повторами.

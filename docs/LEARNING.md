@@ -1,74 +1,207 @@
-# Learning log
+# Журнал навчання
 
-For every phase: the Go and Kubernetes ideas used, explained simply, with
-the file where you can see each one. Read the file next to the explanation.
+Для кожної фази — поняття Go і Kubernetes, які використано, простими
+словами, з посиланням на файл і рядок, де це видно. Читай файл поруч із
+поясненням.
 
-## Phase 0 — scaffold
+## Фаза 0 — каркас
 
-### Go module (`go.mod`)
-A **module** is one versioned unit of Go code — like a Python package
-with its `pyproject.toml`. `go.mod` names it and states the Go version:
+### Go-модуль (`go.mod`)
+**Модуль** — одна версійована одиниця Go-коду, як Python-пакет зі своїм
+`pyproject.toml`. `go.mod` дає йому ім'я та версію Go:
 
-- `module github.com/vladyslav-krutii/secscan-operator` — the import path
-  prefix of every package in this repo.
-- `go 1.27` — the language version the code is written for.
-- `toolchain go1.27.4` — the exact compiler to use (like pinning a Docker
-  base image by digest, but for the compiler).
+- `module github.com/vladyslav-krutii/secscan-operator` — префікс шляху
+  імпорту кожного пакета в репо.
+- `go 1.27` — версія мови, під яку написаний код.
+- `toolchain go1.27.4` — точний компілятор (як закріпити базовий
+  Docker-образ за digest, тільки для компілятора).
 
-Later `go.sum` appears: a hash of every dependency, like a lockfile with
-checksums. If a dependency's code changes, the hash no longer matches and the
-build fails — supply-chain protection for free.
+`go.sum` — хеш кожної залежності, як lockfile з контрольними сумами. Якщо
+код залежності зміниться, хеш не збіжеться і збірка впаде — захист ланцюжка
+постачання безкоштовно (з'явився у Фазі 1 разом з cobra).
 
-Docs: <https://go.dev/doc/modules/gomod-ref>, <https://go.dev/doc/toolchain>
+Документація: <https://go.dev/doc/modules/gomod-ref>, <https://go.dev/doc/toolchain>
 
-### Packages and directories
-In Go **one directory = one package**. `internal/version/` is package
-`version`; you import it by path:
-`github.com/vladyslav-krutii/secscan-operator/internal/version`
-(see `cmd/secscan/main.go`).
+### Пакети й теки
+У Go **одна тека = один пакет**. `internal/version/` — це пакет `version`;
+імпортується за шляхом `github.com/vladyslav-krutii/secscan-operator/internal/version`.
 
-- `package main` + `func main()` = an executable (`cmd/secscan/main.go`).
-- `internal/` is enforced by the compiler: only code inside this module can
-  import it. `pkg/` is just a convention for "public, importable".
+- `package main` + `func main()` = виконуваний файл (`cmd/secscan/main.go`).
+- `internal/` перевіряє компілятор: імпортувати його може лише код цього
+  модуля. `pkg/` — лише домовленість «публічне, можна імпортувати».
 
-### Exported vs unexported
-A name starting with a **capital letter** is exported (public):
-`version.String`, `version.Version`. Lowercase = private to the package.
-There are no `public`/`private` keywords. See `internal/version/version.go`.
+### Експортовані й неекспортовані імена
+Ім'я з **великої літери** — експортоване (публічне): `version.String`,
+`version.Version`. З малої — приватне для пакета. Ключових слів
+`public`/`private` немає. Див. `internal/version/version.go`.
 
-### Build-time variables (`-ldflags -X`)
-`internal/version/version.go` declares `var Version = "dev"`. The Makefile
-`build` target overwrites it during linking:
-`-X github.com/.../internal/version.Version=v0.1.0`. So the binary knows its
-own version without a generated file. Only works for `string` variables.
+### Змінні під час збірки (`-ldflags -X`)
+`internal/version/version.go:12` оголошує `var Version = "dev"`. Ціль
+`build` у Makefile перезаписує її під час лінкування:
+`-X github.com/.../internal/version.Version=v0.1.0`. Бінарник знає свою
+версію без згенерованого файлу. Працює лише для змінних типу `string`.
 
-### Tests: `_test.go` and table-driven tests
-Files ending in `_test.go` are compiled only by `go test`. A test is
-`func TestXxx(t *testing.T)`. `internal/version/version_test.go` shows the
-idiomatic **table-driven test**: a slice of anonymous structs (cases), a loop,
-and `t.Run(name, ...)` so each case is a named subtest
-(`go test -run TestString/release ./internal/version`).
-`t.Cleanup` restores the global variables after the test — like a pytest
-fixture teardown.
+### Тести: `_test.go` і table-driven тести
+Файли `*_test.go` компілює тільки `go test`. Тест — це
+`func TestXxx(t *testing.T)`. `internal/version/version_test.go` — типовий
+**table-driven test**: слайс анонімних структур (кейси), цикл і
+`t.Run(name, ...)`, щоб кожен кейс був іменованим підтестом
+(`go test -run TestString/release ./internal/version`). `t.Cleanup`
+відновлює глобальні змінні після тесту — як teardown фікстури в pytest.
 
-Docs: <https://go.dev/wiki/TableDrivenTests>
+Документація: <https://go.dev/wiki/TableDrivenTests>
 
-### `strings.Cut` and error handling (`hack/help/main.go`)
-`before, after, found := strings.Cut(s, ":")` — Go functions can return
-several values. Errors are values too: `f, err := os.Open(...)` then
-`if err != nil { ... }`. No exceptions. `defer f.Close()` runs when the
-function returns — like a `with` block in Python.
+### `strings.Cut` і обробка помилок (`hack/help/main.go`)
+`before, after, found := strings.Cut(s, ":")` — функція в Go може
+повертати кілька значень. Помилки — теж значення: `f, err := os.Open(...)`,
+потім `if err != nil { ... }`. Винятків немає. `defer f.Close()` виконається,
+коли функція завершиться — як блок `with` у Python.
 
 ### golangci-lint (`.golangci.yml`)
-One tool that runs many linters. Highlights for this project:
-`bodyclose` (forgot `resp.Body.Close()` → leaked connections), `noctx`
-(HTTP request without a `context` → can't be cancelled), `errorlint`
-(compare errors with `errors.Is`, not `==`), `gosec` (security smells).
+Один інструмент, що запускає багато лінтерів. Важливі для проєкту:
+`bodyclose` (забув `resp.Body.Close()` → «витікають» з'єднання), `noctx`
+(HTTP-запит без `context` → його не скасуєш), `errorlint` (порівнювати
+помилки через `errors.Is`, а не `==`), `gosec` (запахи безпеки).
 
-### Interview questions
-- *Why commit `go.sum`?* It pins the exact content (hash) of each dependency;
-  builds are reproducible and a tampered module is rejected.
-- *`internal/` vs `pkg/`?* `internal/` is enforced by the compiler;
-  `pkg/` is only a naming convention for importable code.
-- *How does a Go binary know its version?* `-ldflags "-X pkg.Var=value"` at
-  link time.
+### Питання зі співбесіди
+- *Навіщо комітити `go.sum`?* Він фіксує точний вміст (хеш) кожної
+  залежності; збірки відтворювані, підмінений модуль буде відхилено.
+- *`internal/` чи `pkg/`?* `internal/` перевіряє компілятор; `pkg/` — лише
+  домовленість для коду, який можна імпортувати.
+- *Як Go-бінарник знає свою версію?* `-ldflags "-X pkg.Var=value"` під час
+  лінкування.
+
+## Фаза 1 — API-клієнт `pkg/secscan` і CLI `secscan`
+
+### Структури і JSON-теги (`pkg/secscan/types.go`)
+`struct` — набір полів, як `dataclass`. Тег `` `json:"status_code"` ``
+каже `encoding/json`, як поле називається в JSON. Поля `Value` і `Advice`
+мають тип `*string` (вказівник, рядок 19): JSON `null` стає `nil`. Звичайний
+`string` не відрізнив би «відсутнє» від «порожнього рядка».
+
+### Методи і отримувач (`types.go:27`)
+`func (r *ScanResult) MissingHeaders() []string` — метод на типі
+`ScanResult`. `r` — «receiver», як `self` у Python. `*ScanResult` —
+отримувач-вказівник: метод не копіює всю структуру.
+
+### Власний тип і константи (`pkg/secscan/grade.go`)
+`type Grade string` (рядок 10) — новий тип на основі `string`. Компілятор
+не дасть випадково передати будь-який рядок туди, де очікують `Grade`.
+`map[Grade]int` (рядок 22) — словник, щоб порівнювати оцінки.
+`AtLeast` (рядок 41) «fail closed»: невідома оцінка ніколи не проходить
+поріг — краще впасти, ніж пропустити.
+
+### Помилки: sentinel, обгортання, `errors.Is` / `errors.As` (`pkg/secscan/errors.go`)
+- **Sentinel** — помилка-змінна, з якою порівнюють: `ErrBlockedByPolicy`
+  (рядок 18).
+- `fmt.Errorf("...: %w", err)` **обгортає** помилку: додає контекст, але
+  зберігає оригінал усередині (як `raise ... from exc`).
+- `errors.Is(err, ErrBlockedByPolicy)` шукає sentinel у всьому ланцюжку
+  обгорток. Тому `==` не підходить — лінтер `errorlint` це ловить.
+- `*APIError` — власний тип помилки з полями (статус, `Detail`,
+  `RetryAfter`). Метод `Unwrap()` (рядок 55) відкриває всередині sentinel —
+  тож працюють і `errors.Is(err, ErrBusy)`, і
+  `errors.As(err, &apiErr)` (дістати саму структуру; `client.go:177`).
+- Будь-який тип з методом `Error() string` — це помилка. Це **інтерфейс**
+  `error`: у Go тип реалізує інтерфейс автоматично, без `implements`.
+
+Документація: <https://go.dev/blog/go1.13-errors>
+
+### Functional options (`pkg/secscan/client.go:79`)
+`type Option func(*Client)` — опція є функцією, яка налаштовує клієнт.
+`New(baseURL, WithRateLimit(0), WithUserAgent("x"))` (рядок 120): спершу
+безпечні значення за замовчуванням, потім опції по черзі. Так у Go роблять
+«іменовані необов'язкові аргументи», яких у мові немає. `opts ...Option` —
+variadic-параметр (як `*args`).
+
+### `context.Context` — скасування й дедлайни
+`ctx` передається першим аргументом у все, що може чекати: `Scan`
+(рядок 157), `limiter.Wait(ctx)`, `http.NewRequestWithContext` (рядок 195).
+Коли контекст скасовано (Ctrl+C, тайм-аут, контролер зупиняється), усе
+припиняється одразу. `sleep` (рядок 278) чекає через `select` на два канали:
+таймер або `ctx.Done()` — що настане першим. Без context цикл повторів
+не можна було б перервати.
+
+У CLI `signal.NotifyContext` (`cmd/secscan/main.go:18`) перетворює Ctrl+C
+на скасування контексту, а `context.WithTimeout` у `internal/cli/scan.go`
+дає команді загальний бюджет часу.
+
+Документація: <https://go.dev/blog/context>
+
+### HTTP-клієнт без витоків (`client.go:191`)
+- `defer resp.Body.Close()` (рядок 209) — тіло відповіді треба закрити,
+  інакше з'єднання не повернеться в пул (лінтер `bodyclose`).
+- `io.LimitReader` (рядок 211) — читаємо не більше 1 MiB: зловмисний чи
+  зламаний сервер не вичерпає пам'ять.
+- `CheckRedirect` (рядок 135) повертає `http.ErrUseLastResponse` — редирект
+  не виконується. Захист від SSRF у самому клієнті.
+
+### Повтори з backoff (`client.go:162`)
+`for attempt := 0; ; attempt++` — нескінченний цикл з лічильником; виходимо
+через `return`. Для 429/503/504 чекаємо `Backoff.delay(attempt)`
+(рядок 52): 1 с, 2 с, 4 с… з випадковим jitter (рядок 64). `Retry-After`
+від сервера має пріоритет (рядок 177). Чому не «повторювати одразу»: це
+DoS на власний сервіс, саме від цього захищає ліміт SecScan.
+
+### Rate limiter — token bucket (`client.go:93`)
+`rate.NewLimiter(rate.Every(6*time.Second), 1)`: «відро» на 1 токен, новий
+токен кожні 6 с. `limiter.Wait(ctx)` блокує, доки токена немає. Так клієнт
+сам ніколи не перевищить 10 запитів/хв.
+
+### Конкурентність: `atomic` у тестах
+httptest-сервер обробляє запити в окремих goroutine, тому лічильник
+викликів у тестах — `atomic.Int32` (`client_test.go:102`): звичайний `int`
+дав би data race. CI запускає тести з `-race`, який такі гонки знаходить.
+
+### Тести з `httptest` (`pkg/secscan/client_test.go`)
+`httptest.NewServer(handler)` піднімає справжній HTTP-сервер на випадковому
+порту — клієнт ходить по мережі, але до фейкового SecScan. `newTestClient`
+(рядок 33) — помічник; `t.Helper()` каже: при падінні показуй рядок у
+тесті, а не в помічнику. `t.Cleanup(srv.Close)` — сервер зупиниться після
+тесту. Перевіряємо поведінку, а не реалізацію: «скільки разів сервер
+викликали», «який sentinel повернувся», «чи не пішли за редиректом на
+169.254.169.254».
+
+### cobra (`internal/cli/`)
+- `cobra.Command` — команда з `Use`, `Args` (`cobra.ExactArgs(1)`),
+  прапорцями й `RunE` (функція, що повертає помилку).
+- `PreRunE` (`scan.go:37`) перевіряє прапорці **до** мережевого виклику:
+  друкарська помилка → код 2, а не «сканування впало».
+- `SilenceUsage` (`root.go:65`) — не друкувати довідку після кожної
+  помилки виконання.
+- Код виходу: `RunE` повертає `*exitError` з кодом, `Execute` (`root.go:95`)
+  дістає його через `errors.As` (рядок 106). `main` викликає `os.Exit(code)`
+  — лише в одному місці, бо `os.Exit` не виконує `defer`.
+- `text/tabwriter` (`output.go:20`) вирівнює колонки таблиці.
+
+### Як перевірити
+```powershell
+cd C:\Users\vkryt\Cybersecurity\secscan-operator
+make verify
+docker run -d --name secscan -p 127.0.0.1:8000:8000 secscan:local
+make build
+.\bin\secscan.exe scan https://github.com --fail-below B   # exit 0
+.\bin\secscan.exe scan http://10.0.0.1                      # exit 3, BlockedByPolicy
+.\bin\secscan.exe scan https://example.com -o sarif
+docker rm -f secscan
+```
+`$LASTEXITCODE` у PowerShell показує код виходу останньої команди.
+
+### Питання зі співбесіди
+- *Чому `errors.Is`, а не `==`?* Помилку могли обгорнути через `%w`;
+  `errors.Is` проходить увесь ланцюжок обгорток.
+- *Як клієнт поважає rate limit сервера?* Token bucket на клієнті (10/хв,
+  burst 1) + експоненційний backoff з jitter на 429/503/504 + `Retry-After`.
+  Якщо сервер просить чекати довше за 30 с — повертаємо помилку і даємо
+  контролеру зробити requeue, замість блокувати worker.
+- *Що буде, якщо SecScan заблокував ціль?* `ErrBlockedByPolicy`, без
+  повторів і без обходу. CLI виходить з кодом 3, оператор поставить
+  condition `BlockedByPolicy`.
+- *Навіщо `context` у кожній функції, що чекає?* Щоб скасування (Ctrl+C,
+  тайм-аут, зупинка контролера) зупиняло роботу одразу, а не після всіх
+  повторів.
+- *Чому клієнт не йде за редиректами?* API ніколи не редиректить; редирект
+  від підробленого endpoint міг би спрямувати запит на внутрішню адресу
+  (SSRF з боку оператора).
+- *Як тестувати HTTP-клієнт без мережі?* `httptest.NewServer` — справжній
+  сервер на localhost з потрібними відповідями.
