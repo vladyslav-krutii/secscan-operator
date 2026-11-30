@@ -200,3 +200,74 @@ Webhook-ів немає → не створюємо webhook-сервер і не
 `golang:1.27.4-bookworm@sha256:…` і
 `gcr.io/distroless/static-debian12:nonroot@sha256:…`. Решта посилення
 образу (read-only rootfs, SBOM, підпис) — Фаза 6.
+
+## Фаза 3 — контролер
+
+### D3.1 Розклад — `status.nextScanTime`, а не `lastScanTime + interval`
+Контролер сканує, якщо `nextScanTime` минув або змінився spec
+(`observedGeneration != generation`). Інакше — `RequeueAfter` на залишок.
+Так один механізм обслуговує і звичайний інтервал, і короткі повтори після
+тимчасових помилок (`nextScanTime = now + 30 с`). Перезапуск оператора не
+спричиняє хвилі сканувань: кожен об'єкт просто знову чекає свого часу.
+
+### D3.2 Що означає кожна умова
+| Ситуація | Ready | Degraded | BlockedByPolicy | Повтор |
+|---|---|---|---|---|
+| оцінка ≥ minGrade | True | False | False | через `interval` |
+| оцінка < minGrade | False | True | False | через `interval` |
+| SSRF-блок SecScan | False | False | **True** | **ні**, доки не зміниться spec |
+| невалідна ціль (DNS тощо) | False | True | False | через `interval` |
+| 429 / 503 / 504 / SecScan недоступний | **Unknown** | True | False | `max(Retry-After, 30 с)`, не довше `interval` |
+
+Усі три умови ставляться разом (`setConditions`), тож не суперечать одна
+одній.
+
+### D3.3 Заблоковану ціль не скануємо повторно
+Повтор SSRF-блоку за таймером нічого не змінить, але кожна спроба — це
+warning «blocked target» у логах SecScan і в лічильнику
+`secscan_blocked_targets_total`, тобто фальшиві сигнали для SOC. Повторне
+сканування — лише після зміни spec. Старі `grade/score` очищуються, бо
+вони більше не описують дозволену ціль.
+
+### D3.4 Тимчасова помилка SecScan → Ready=Unknown, а не False
+Якщо SecScan лежить, ми **не знаємо**, які заголовки в цілі. `False`
+підняв би хибні алерти «сайт поганий» для всіх цілей одночасно. Unknown —
+стандартне значення Kubernetes для «невідомо». Остання вдала оцінка
+лишається в `status.grade`.
+
+### D3.5 Повтори: короткі в клієнті, довгі — через requeue
+Оператор створює клієнт з `WithRetries(2, 1 с..10 с)`: максимум ~15 с
+очікування всередині `Reconcile`. Довші паузи (`Retry-After: 60`) клієнт
+не чекає, а повертає помилку; контролер ставить `RequeueAfter`. Worker не
+блокується, Ctrl+C/SIGTERM не чекає хвилину. Мінімальна пауза 30 с
+(`MinRetryDelay`) — захист від hot loop.
+
+### D3.6 Events через новий API `events.k8s.io/v1`
+`mgr.GetEventRecorder` (controller-runtime 0.25); старий
+`GetEventRecorderFor` (core/v1 Events) позначений deprecated. RBAC:
+`create`, `patch` на `events.k8s.io/events` — `patch` потрібен, бо
+однакові події агрегуються в одну з лічильником.
+
+### D3.7 `GenerationChangedPredicate`
+Наш власний запис status спричиняє watch-подію. Без фільтра кожен запис
+будив би контролер ще раз. `metadata.generation` змінюється лише при зміні
+spec, тож предикат пропускає тільки справжні зміни від користувача;
+розклад забезпечує `RequeueAfter`.
+
+### D3.8 Status пишемо через `Patch` (merge), а не `Update`
+`Update` надсилає весь об'єкт з `resourceVersion` і падає з Conflict, якщо
+хтось змінив об'єкт під час сканування (а скан триває секунди).
+`Status().Patch(..., client.MergeFrom(base))` надсилає лише різницю в
+`status`. Інша помилка запису — повертається, і controller-runtime повторює
+з експоненційним backoff.
+
+### D3.9 Залежності, які можна підмінити в тестах
+`Scanner` — інтерфейс (тести дають фейк), `Recorder` —
+`events.EventRecorder` (тести — `FakeRecorder`), `Now` — функція (тести —
+керований годинник). Тому тести детерміновані: «пройшло 20 хв» — це
+`clock.Advance`, а не `time.Sleep`.
+
+### D3.10 URL SecScan за замовчуванням
+`--secscan-url=http://secscan.secscan.svc.cluster.local` — Service
+`secscan` (порт 80) з `secscan/k8s/base/service.yaml`. Прапорці
+`--secscan-rate-limit` (10) і `--secscan-timeout` (30 с).

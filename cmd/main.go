@@ -15,6 +15,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -27,6 +28,8 @@ import (
 
 	secscanv1alpha1 "github.com/vladyslav-krutii/secscan-operator/api/v1alpha1"
 	"github.com/vladyslav-krutii/secscan-operator/internal/controller"
+	"github.com/vladyslav-krutii/secscan-operator/internal/version"
+	"github.com/vladyslav-krutii/secscan-operator/pkg/secscan"
 )
 
 var (
@@ -49,6 +52,9 @@ func main() {
 		enableLeaderElection bool
 		secureMetrics        bool
 		enableHTTP2          bool
+		secscanURL           string
+		secscanRatePerMinute int
+		secscanTimeout       time.Duration
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0",
 		"Address of the metrics endpoint: :8443 for HTTPS, :8080 for HTTP, 0 to disable.")
@@ -61,6 +67,12 @@ func main() {
 		"Serve metrics over HTTPS with authn/authz (TokenReview + SubjectAccessReview).")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"Enable HTTP/2 for the metrics server (off: CVE-2023-44487 'Rapid Reset').")
+	flag.StringVar(&secscanURL, "secscan-url", "http://secscan.secscan.svc.cluster.local",
+		"Base URL of the SecScan API (the Service in the secscan namespace).")
+	flag.IntVar(&secscanRatePerMinute, "secscan-rate-limit", secscan.DefaultRatePerMinute,
+		"Maximum SecScan requests per minute from this operator (SecScan allows 10/min per client).")
+	flag.DurationVar(&secscanTimeout, "secscan-timeout", secscan.DefaultTimeout,
+		"Timeout of one HTTP request to SecScan.")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -95,9 +107,24 @@ func main() {
 		os.Exit(1)
 	}
 
+	// One client for all HeaderScans: its rate limiter is shared, so the
+	// whole operator stays under SecScan's per-client limit. Few, short
+	// retries inside a Reconcile; longer waits become a requeue instead.
+	scanner, err := secscan.New(secscanURL,
+		secscan.WithRateLimit(secscanRatePerMinute),
+		secscan.WithTimeout(secscanTimeout),
+		secscan.WithRetries(2, secscan.Backoff{Base: time.Second, Max: 10 * time.Second}),
+		secscan.WithUserAgent("secscan-operator/"+version.Version),
+	)
+	if err != nil {
+		setupLog.Error(err, "Invalid --secscan-url")
+		os.Exit(1)
+	}
+
 	if err := (&controller.HeaderScanReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:   mgr.GetClient(),
+		Scanner:  scanner,
+		Recorder: mgr.GetEventRecorder("secscan-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "headerscan")
 		os.Exit(1)
@@ -113,7 +140,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("Starting manager")
+	setupLog.Info("Starting manager", "version", version.String(), "secscanURL", secscanURL)
 	// SetupSignalHandler cancels the context on SIGTERM (pod shutdown).
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "Failed to run manager")

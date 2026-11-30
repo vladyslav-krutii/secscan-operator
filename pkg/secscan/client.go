@@ -222,7 +222,7 @@ func (c *Client) scanOnce(ctx context.Context, target string) (*ScanResult, erro
 			StatusCode: resp.StatusCode,
 			Detail:     detail,
 			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
-			kind:       classify(resp.StatusCode, detail),
+			Kind:       classify(resp.StatusCode, detail),
 		}
 	}
 

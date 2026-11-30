@@ -26,8 +26,8 @@ It is the third part of one system:
 | **secscan-operator** (this repo) | `HeaderScan` CRD + controller + `secscan` CLI; calls SecScan **only through its public API** |
 | [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Grafana) where both run |
 
-> **Status: Phase 2 — `HeaderScan` CRD.** The controller logic (scanning,
-> status updates) lands in Phase 3. See [Roadmap](#roadmap).
+> **Status: Phase 3 — controller.** HeaderScans are scanned and their
+> status, conditions and Events are kept up to date. See [Roadmap](#roadmap).
 
 ## The `HeaderScan` resource
 
@@ -47,7 +47,23 @@ and the operator reports its refusal as `BlockedByPolicy`.
 `status` is a subresource, so permission to edit a `HeaderScan` does not
 include permission to fake its grade.
 
-Expected `kubectl get` output once the controller fills in status (Phase 3):
+### How the controller behaves
+
+| Situation | Ready | Degraded | BlockedByPolicy | Next attempt |
+|---|---|---|---|---|
+| grade ≥ `minGrade` | True | False | False | after `interval` |
+| grade < `minGrade` | False | True | False | after `interval` |
+| SecScan's SSRF guard refused the target | False | False | **True** | **none** until the spec changes |
+| target cannot be scanned (DNS, ...) | False | True | False | after `interval` |
+| SecScan rate-limited / busy / down | **Unknown** | True | False | `max(Retry-After, 30s)`, capped at `interval` |
+
+Each scan also emits a Kubernetes Event (`kubectl describe hs <name>`).
+The operator uses one SecScan client for all HeaderScans, so its
+client-side rate limiter (10/min) covers the whole operator. Flags:
+`--secscan-url` (default `http://secscan.secscan.svc.cluster.local`),
+`--secscan-rate-limit`, `--secscan-timeout`.
+
+Example:
 
 ```text
 $ kubectl get hs
@@ -128,7 +144,7 @@ into `bin/k8s` on first run.
 | 0 | Scaffold: Go module, Makefile, golangci-lint, CI | done |
 | 1 | `pkg/secscan` API client + `secscan scan` CLI (CI gate) | done |
 | 2 | `HeaderScan` CRD (kubebuilder, CEL validation) | done |
-| 3 | Controller: status, conditions, events, requeue | |
+| 3 | Controller: status, conditions, events, requeue | done |
 | 4 | Ingress auto-discovery | |
 | 5 | Prometheus metrics, Grafana dashboard, alerts | |
 | 6 | Least-privilege RBAC, hardened image, supply chain, e2e on kind | |

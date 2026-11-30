@@ -44,15 +44,16 @@ type APIError struct {
 	Detail string
 	// RetryAfter is the parsed Retry-After header (0 if absent).
 	RetryAfter time.Duration
-	kind       error
+	// Kind is the sentinel this error wraps (ErrBlockedByPolicy, ...).
+	Kind error
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("secscan: HTTP %d: %s: %s", e.StatusCode, e.kind, e.Detail)
+	return fmt.Sprintf("secscan: HTTP %d: %s: %s", e.StatusCode, e.Kind, e.Detail)
 }
 
 // Unwrap lets errors.Is(err, ErrBlockedByPolicy) see the sentinel.
-func (e *APIError) Unwrap() error { return e.kind }
+func (e *APIError) Unwrap() error { return e.Kind }
 
 // classify maps an HTTP status and detail to a sentinel error.
 func classify(status int, detail string) error {

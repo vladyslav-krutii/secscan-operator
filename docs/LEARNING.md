@@ -361,3 +361,128 @@ Select-String -Path config\crd\bases\secscan.dev_headerscans.yaml -Pattern "rule
   можна лише глибоку копію, інакше зіпсуєш кеш для всіх.
 - *Що таке envtest?* Справжні kube-apiserver + etcd без kubelet —
   інтеграційні тести CRD і контролерів без кластера.
+
+## Фаза 3 — контролер (reconcile loop)
+
+### Reconcile — аналогія з термостатом
+Термостат не пам'ятає, *чому* в кімнаті холодно. Він щоразу дивиться на
+поточну температуру і бажану, і діє. Так само `Reconcile`
+(`internal/controller/headerscan_controller.go:72`): його викликають з
+будь-якої причини (створили об'єкт, змінили, сплив таймер, оператор
+перезапустився), а він просто дивиться на об'єкт і вирішує, що робити. Це
+називається **level-triggered** (за станом), на відміну від
+**edge-triggered** (за подією). Перевага: пропущена подія нічого не
+ламає — наступний виклик усе виправить.
+
+Крок за кроком:
+1. `r.Get` (рядок 76) читає об'єкт з кешу. Якщо його видалили —
+   `client.IgnoreNotFound` (рядок 78): не помилка, просто нічого робити.
+2. Чи змінився spec? `observedGeneration != generation` (рядок 82).
+3. Якщо ціль заблокована і spec той самий — нічого (рядок 88).
+4. Якщо час ще не настав — `RequeueAfter` на залишок (рядок 91).
+5. Сканування з тайм-аутом (рядок 100), запис статусу (рядок 109).
+
+### `ctrl.Result` — як контролер планує майбутнє
+- `ctrl.Result{RequeueAfter: time.Hour}` — «поклич мене через годину».
+  Так працює періодичне сканування без cron.
+- `return ctrl.Result{}, err` (рядок 115) — помилка: controller-runtime сам
+  повторить з експоненційним backoff (5 мс, 10 мс … до ~16 хв).
+- `ctrl.Result{}` без помилки — «нічого не плануй» (заблокована ціль).
+
+### generation і observedGeneration
+`metadata.generation` збільшує **API-сервер** при кожній зміні `spec`
+(зміни status і metadata його не чіпають). Контролер записує в
+`status.observedGeneration`, для якої версії spec він порахував статус.
+Різні числа = «spec змінився, статус застарів». Стандартний патерн
+Kubernetes: `kubectl get deploy -o yaml` показує те саме.
+
+### Чому DeepCopy + Patch (рядки 98 і 109)
+Об'єкт з кешу informer-а спільний для всіх goroutine — його не можна
+змінювати. `hs` отримано через `Get` (копія), а `base := hs.DeepCopy()`
+запам'ятовує стан «до». `client.MergeFrom(base)` обчислює різницю, і на
+сервер іде лише змінена частина status. На відміну від `Update`, немає
+конфлікту, якщо користувач у цю мить редагував spec.
+
+### Conditions і `meta.SetStatusCondition` (рядки 202–218)
+`meta.SetStatusCondition` додає або оновлює умову за `type` і змінює
+`lastTransitionTime` **лише** коли змінився `status` (True → False).
+Тому «з якого часу Degraded?» має правдиву відповідь; це перевіряє
+`TestLastTransitionTimeOnlyChangesOnFlip` (тест, рядок 300). Три стани:
+`True`, `False`, `Unknown` — останній для «SecScan недоступний, не знаємо»
+(рядок 165).
+
+### Events (рядок 226)
+`Recorder.Eventf(obj, related, type, reason, action, note)` створює об'єкт
+Event, видимий у `kubectl describe hs github` і `kubectl get events`.
+`Normal` — усе гаразд, `Warning` — щось не так. Однакові події API-сервер
+агрегує (лічильник замість дублів). RBAC — `events.k8s.io` `create;patch`
+(рядок 63).
+
+### Інтерфейси в Go — для тестів (рядок 44)
+```go
+type Scanner interface {
+    Scan(ctx context.Context, target string) (*secscan.ScanResult, error)
+}
+```
+`*secscan.Client` має такий метод, тож **автоматично** реалізує інтерфейс
+(без `implements`). У тестах `fakeScanner` (`suite_test.go:39`) теж його
+реалізує. Правило Go: «приймай інтерфейси, повертай структури», і
+інтерфейс оголошує той, хто його *використовує* (контролер), а не той, хто
+реалізує.
+
+`Now func() time.Time` (рядок 55) — функція як поле структури. У проді
+`nil` → `time.Now`, у тестах `fakeClock.Now` (`suite_test.go:68`): «минула
+година» — це `clock.Advance(time.Hour)`, тест триває мілісекунди.
+
+### `sync.Mutex` у фейках (`suite_test.go:48`)
+У `TestManagerEndToEnd` контролер викликає фейк зі своєї goroutine, а тест
+читає лічильник зі своєї. `mu.Lock()` / `defer mu.Unlock()` не дає їм
+одночасно писати й читати (data race). `go test -race` у CI це перевіряє.
+
+### Predicate (рядок 274)
+`GenerationChangedPredicate` пропускає Update-події лише якщо змінився
+`generation`. Наш власний запис status теж створює подію Update — без
+фільтра контролер будив би себе сам після кожного запису.
+
+### Manager у тесті (`manager_test.go:23`)
+Тест запускає справжній manager у goroutine (`go func() { done <- mgr.Start(ctx) }()`,
+рядок 60) і чекає через `eventually` (рядок 84), бо контролер працює
+асинхронно. `cancel()` зупиняє manager, `<-done` чекає, поки він справді
+завершиться. Це перевіряє «склейку»: watch → черга → Reconcile → HTTP →
+status, без ручного виклику Reconcile.
+
+### Захист SecScan від оператора
+- Один `secscan.Client` на весь оператор (`cmd/main.go:113`) = один rate
+  limiter (10/хв) на всі HeaderScan.
+- Короткі повтори в клієнті (`WithRetries(2, …)`, рядок 116), довгі — через
+  `RequeueAfter`.
+- Мінімум 30 с між спробами після помилки, `interval` ≥ 5 хв у CRD.
+- Заблокована ціль не повторюється (`TestReconcileBlockedByPolicy`, тест
+  рядок 160).
+
+### Як перевірити
+```powershell
+cd C:\Users\vkryt\Cybersecurity\secscan-operator
+make test
+go test ./internal/controller/ -run TestReconcileBlockedByPolicy -v
+go test ./internal/controller/ -run TestManagerEndToEnd -v
+```
+
+### Питання зі співбесіди
+- *Що таке level-triggered reconcile?* Контролер щоразу порівнює бажаний і
+  фактичний стан, а не реагує на конкретну подію. Пропущена подія не
+  страшна; функція має бути ідемпотентною.
+- *Як зробити періодичну дію в операторі?* `RequeueAfter`, а розклад
+  зберігати в status (`nextScanTime`), щоб пережити перезапуск.
+- *Чим `RequeueAfter` відрізняється від повернення помилки?* Помилка —
+  backoff з workqueue і лічильник помилок у метриках; `RequeueAfter` —
+  заплановане повернення, не помилка.
+- *Навіщо `observedGeneration`?* Щоб розрізнити «статус актуальний» і
+  «spec змінили, контролер ще не обробив». Використовується в
+  `kubectl rollout status` і `kubectl wait`.
+- *Чому Ready=Unknown, коли SecScan недоступний?* Немає даних про ціль;
+  False дав би хибні алерти по всіх цілях одночасно.
+- *Чому не сканувати заблоковану ціль повторно?* Результат не зміниться, а
+  кожна спроба — хибний сигнал безпеки в логах і метриках SecScan.
+- *Update чи Patch для status?* Patch з MergeFrom — лише різниця, без
+  конфлікту версій при паралельному редагуванні spec.
