@@ -53,5 +53,9 @@ func run(src, dst string) error {
 		return err
 	}
 	header := []byte("# Generated from a PrometheusRule by hack/promrules. Do not edit.\n")
-	return os.WriteFile(dst, append(header, out...), 0o600) //nolint:gosec // G703: dev tool, path from the Makefile
+	// 0644, not 0600: promtool runs in a container as user "nobody" and must
+	// be able to read the file (the rules are not secret). With 0600 this
+	// passed on Windows, where Docker Desktop ignores file modes, but failed
+	// in CI on Linux.
+	return os.WriteFile(dst, append(header, out...), 0o644) //nolint:gosec // G703/G306: dev tool, path from the Makefile, public content
 }
