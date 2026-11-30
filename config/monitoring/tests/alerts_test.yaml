@@ -1,0 +1,116 @@
+# promtool unit tests for prometheus-rules.yaml. Run: make test-alerts
+# Series notation: "a+bxN" = start at a, add b each step, N steps.
+rule_files:
+  - ../../../bin/alerts.rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # --- SecScanGradeBelowMinimum -------------------------------------------
+  - interval: 1m
+    input_series:
+      # shop: grade D (2) with minGrade B (4) -> must fire
+      - series: 'secscan_operator_headerscan_grade{namespace="web",name="shop",url="https://shop.example.com/"}'
+        values: '2x10'
+      - series: 'secscan_operator_headerscan_min_grade{namespace="web",name="shop",url="https://shop.example.com/"}'
+        values: '4x10'
+      # blog: grade A (5) with minGrade B (4) -> must stay silent
+      - series: 'secscan_operator_headerscan_grade{namespace="web",name="blog",url="https://blog.example.com/"}'
+        values: '5x10'
+      - series: 'secscan_operator_headerscan_min_grade{namespace="web",name="blog",url="https://blog.example.com/"}'
+        values: '4x10'
+      # never graded (blocked target): only min_grade exists -> silent
+      - series: 'secscan_operator_headerscan_min_grade{namespace="web",name="internal",url="http://10.0.0.1"}'
+        values: '4x10'
+    alert_rule_test:
+      - eval_time: 3m      # "for: 5m" not reached yet
+        alertname: SecScanGradeBelowMinimum
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SecScanGradeBelowMinimum
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: web
+              name: shop
+              url: https://shop.example.com/
+            exp_annotations:
+              summary: "Security headers of https://shop.example.com/ are below the required grade"
+              description: "HeaderScan web/shop scored grade value 2 (A=5 ... F=1), below its minGrade. See: kubectl -n web describe headerscan shop"
+
+  # --- SecScanTargetBlocked -------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'secscan_operator_headerscan_blocked{namespace="web",name="internal",url="http://10.0.0.1"}'
+        values: '1x15'
+      - series: 'secscan_operator_headerscan_blocked{namespace="web",name="shop",url="https://shop.example.com/"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: SecScanTargetBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              namespace: web
+              name: internal
+              url: http://10.0.0.1
+            exp_annotations:
+              summary: "SecScan refused to scan http://10.0.0.1 (SSRF policy)"
+              description: "HeaderScan web/internal points at a target SecScan does not allow (private, internal or non-http(s) address). It is not retried until its spec changes."
+
+  # --- SecScanScanStale -----------------------------------------------------
+  # Interval 5m (300 s): stale after 2*300+900 = 1500 s without a scan,
+  # then "for: 10m". The test clock starts at 0, so last_scan = 0 means
+  # "scanned at the start and never again".
+  - interval: 1m
+    input_series:
+      - series: 'secscan_operator_headerscan_last_scan_timestamp_seconds{namespace="web",name="shop",url="https://shop.example.com/"}'
+        values: '0x60'
+      - series: 'secscan_operator_headerscan_interval_seconds{namespace="web",name="shop",url="https://shop.example.com/"}'
+        values: '300x60'
+      - series: 'secscan_operator_headerscan_blocked{namespace="web",name="shop",url="https://shop.example.com/"}'
+        values: '0x60'
+      # Blocked target: never rescanned on purpose -> must stay silent.
+      - series: 'secscan_operator_headerscan_last_scan_timestamp_seconds{namespace="web",name="internal",url="http://10.0.0.1"}'
+        values: '0x60'
+      - series: 'secscan_operator_headerscan_interval_seconds{namespace="web",name="internal",url="http://10.0.0.1"}'
+        values: '300x60'
+      - series: 'secscan_operator_headerscan_blocked{namespace="web",name="internal",url="http://10.0.0.1"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 30m     # stale since 25m, "for" not over yet
+        alertname: SecScanScanStale
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: SecScanScanStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: web
+              name: shop
+              url: https://shop.example.com/
+            exp_annotations:
+              summary: "https://shop.example.com/ has not been scanned for too long"
+              description: "HeaderScan web/shop was last scanned 40m 0s ago, more than twice its interval. Check the operator logs and SecScan."
+
+  # --- SecScanScansFailing --------------------------------------------------
+  - interval: 1m
+    input_series:
+      # One failed scan every minute: ~30 in 30 minutes.
+      - series: 'secscan_operator_scans_total{result="unavailable"}'
+        values: '0+1x60'
+      # Successes and policy blocks never count as "failing".
+      - series: 'secscan_operator_scans_total{result="blocked"}'
+        values: '0+5x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SecScanScansFailing
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: SecScanScansFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "secscan-operator: scans keep failing"
+              description: "30 scans failed in the last 30 minutes (rate limited, SecScan unreachable or other errors)."

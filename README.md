@@ -26,8 +26,8 @@ It is the third part of one system:
 | **secscan-operator** (this repo) | `HeaderScan` CRD + controller + `secscan` CLI; calls SecScan **only through its public API** |
 | [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Grafana) where both run |
 
-> **Status: Phase 4 — Ingress auto-discovery.** HeaderScans are scanned,
-> and annotated Ingresses get one automatically per host. See [Roadmap](#roadmap).
+> **Status: Phase 5 — observability.** Prometheus metrics, tested alerts
+> and a Grafana dashboard, wired into the lab's monitoring. See [Roadmap](#roadmap).
 
 ## The `HeaderScan` resource
 
@@ -96,6 +96,35 @@ metadata:
 - Bad annotation values are rejected by the CRD and reported as a
   `Warning` Event on the Ingress.
 - Disable with `--enable-ingress-discovery=false`.
+
+## Metrics, alerts, dashboard
+
+The manager's `/metrics` (HTTPS, token + RBAC checked) exposes:
+
+| Metric | Meaning |
+|---|---|
+| `secscan_operator_headerscan_grade` / `_min_grade` | grade and required minimum per HeaderScan (A=5 … F=1) |
+| `secscan_operator_headerscan_score` | score 0–100 |
+| `secscan_operator_headerscan_blocked` | 1 if SecScan's SSRF guard refused the target |
+| `secscan_operator_headerscan_last_scan_timestamp_seconds`, `_interval_seconds` | for staleness |
+| `secscan_operator_scans_total{result}` | success, below_min, blocked, invalid, rate_limited, unavailable, failed |
+| `secscan_operator_scan_duration_seconds` | latency of the SecScan call (histogram) |
+
+Alerts ([`config/monitoring/prometheus-rules.yaml`](config/monitoring/prometheus-rules.yaml)),
+each covered by `promtool` unit tests (`make test-alerts`, also in CI):
+`SecScanGradeBelowMinimum`, `SecScanTargetBlocked`, `SecScanScanStale`,
+`SecScanScansFailing`.
+
+With the lab's Prometheus + Grafana (`make monitoring` in
+[k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab)):
+
+```sh
+kubectl apply -k config/monitoring   # ServiceMonitor, PrometheusRule, RBAC, dashboard ConfigMap
+```
+
+The dashboard ([JSON](config/monitoring/dashboards/secscan-operator.json))
+shows every target's grade, minimum, score and last scan, plus scan results,
+latency and firing alerts; Grafana's sidecar loads it into the *SecScan* folder.
 
 ## CLI: `secscan scan`
 
@@ -170,7 +199,7 @@ into `bin/k8s` on first run.
 | 2 | `HeaderScan` CRD (kubebuilder, CEL validation) | done |
 | 3 | Controller: status, conditions, events, requeue | done |
 | 4 | Ingress auto-discovery | done |
-| 5 | Prometheus metrics, Grafana dashboard, alerts | |
+| 5 | Prometheus metrics, Grafana dashboard, alerts | done |
 | 6 | Least-privilege RBAC, hardened image, supply chain, e2e on kind | |
 | 7 | Docs: diagram, threat model, interview notes | |
 

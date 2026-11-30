@@ -605,3 +605,126 @@ go test ./internal/controller/ -count=3
 - *Як зробити reconcile ідемпотентним?* Детерміновані імена, явні значення
   полів (без покладання на server-side defaults), `CreateOrUpdate`, що пише
   лише при реальній різниці.
+
+## Фаза 5 — метрики, алерти, дашборд
+
+### Як це складається разом — аналогія
+Оператор — це термометр з табло (`/metrics`): він лише **показує** числа.
+Prometheus — черговий, який кожні 30 с переписує показники в журнал
+(pull-модель: Prometheus сам ходить по метрики). Правила алертів — інструкція
+черговому «якщо X довше 5 хв — підніми тривогу». Grafana — екран, що малює
+журнал графіками. ServiceMonitor — записка черговому «ось адреса термометра».
+
+### Типи метрик (`internal/controller/metrics.go`)
+- **Gauge** — значення, що ходить вгору-вниз: оцінка, бал, «заблоковано»
+  (рядок 42). Як спідометр.
+- **Counter** — тільки росте: `scans_total` (рядок 72). Цікаве не значення,
+  а швидкість: `rate(scans_total[5m])`. Як одометр.
+- **Histogram** — розподіл тривалостей по «кошиках» (`Buckets`, рядок 81).
+  З нього `histogram_quantile(0.95, …)` дає p95 затримки.
+
+`*Vec` — та сама метрика з мітками (labels): `GaugeVec` з
+`namespace/name/url` — окрема серія на кожен HeaderScan.
+
+### Реєстрація і `init()` (рядок 85)
+`func init()` виконується автоматично при завантаженні пакета, до `main`.
+`metrics.Registry.MustRegister` додає наші метрики в registry
+controller-runtime — тому вони з'являються на тому самому `/metrics`, що й
+вбудовані `controller_runtime_reconcile_total` тощо. `Must…` — панікує при
+помилці (дублікат імені): краще впасти при старті, ніж тихо не мати метрик.
+Рядок 92 заздалегідь створює всі значення `result` з нулем.
+
+### Чому оцінка — число (рядок 97)
+Prometheus зберігає лише числа (float64). A=5 … F=1 дає порівняння
+`grade < min_grade` прямо в запиті. Grafana перетворює числа назад на
+літери (value mappings у дашборді).
+
+### Життєвий цикл серій
+- Gauges виставляються **зі status** при кожному reconcile
+  (`headerscan_controller.go:96,100,128`) — після рестарту оператора
+  метрики одразу правильні, без нового сканування.
+- `DeletePartialMatch` (рядок 123) прибирає всі серії HeaderScan, коли його
+  видалили (`headerscan_controller.go:82`) або змінили URL — інакше Grafana
+  вічно показувала б «привид».
+- Немає оцінки → немає серії (рядок 152). Відсутні дані ≠ 0, тож алерт не
+  спрацює на заблокованій цілі.
+
+### Тести метрик (`metrics_test.go`)
+Метрики — глобальні змінні, спільні для всіх тестів у процесі. Тому тест
+шукає саме серію свого HeaderScan: `g.Collect(ch)` (рядок 26) віддає всі
+серії в канал, тест фільтрує за мітками. Для лічильників —
+`testutil.ToFloat64` до і після (рядок 48): перевіряємо **приріст**, а не
+абсолютне значення.
+
+### PromQL у правилах (`config/monitoring/prometheus-rules.yaml`)
+- `a < on (namespace, name, url) b` (рядок 20) — порівняти дві метрики,
+  зіставляючи серії лише за цими мітками (vector matching).
+- `for: 5m` (рядок 24) — умова має триматися 5 хв, перш ніж алерт стане
+  `firing` (до того він `pending`). Захист від разових «стрибків».
+- `unless` (рядок 58) — «окрім тих, що є праворуч»: застарілі, **окрім**
+  заблокованих.
+- `increase(counter[30m])` — на скільки виріс лічильник за 30 хв.
+
+### Unit-тести алертів: `promtool test rules`
+`config/monitoring/tests/alerts_test.yaml` задає вхідні серії
+(`'2x10'` = значення 2 десять кроків, `'0+1x60'` = 0,1,2,…) і очікує, які
+алерти будуть firing на певній хвилині — з точними мітками й текстом.
+Тести перевіряють і «мовчання»: оцінка A, ціль без оцінки, заблокована
+ціль, `for` ще не минув. `make test-alerts` запускає promtool з образу
+Prometheus, закріпленого за digest (та сама команда в CI).
+
+`hack/promrules` розгортає `spec` PrometheusRule у звичайний файл правил:
+джерело правди одне, promtool не знає про Kubernetes-обгортку.
+
+### ServiceMonitor і RBAC до `/metrics`
+`config/monitoring/servicemonitor.yaml`: Prometheus Operator перетворює
+його на scrape-конфіг. Endpoint метрик захищений: Prometheus надсилає свій
+ServiceAccount-токен, manager перевіряє його (TokenReview) і питає RBAC
+(SubjectAccessReview «чи можна get /metrics»). Тому потрібен
+ClusterRoleBinding (`metrics-reader-binding.yaml`). `honorLabels: true`
+(рядок 31) зберігає нашу мітку `namespace` (інакше стала б
+`exported_namespace`). `insecureSkipVerify` (рядок 26) — компроміс,
+пояснений у D5.6.
+
+### Дашборд як код
+Дашборд — JSON у репо. Kustomize `configMapGenerator`
+(`config/monitoring/kustomization.yaml:19`) загортає його в ConfigMap з
+міткою `grafana_dashboard: "1"` (рядок 26). Sidecar-контейнер біля
+Grafana стежить за такими ConfigMap у всіх namespace і сам завантажує
+дашборд — без ручного імпорту і без кліків. Змінна `${datasource}` робить
+дашборд незалежним від конкретного Prometheus.
+
+### Моніторинг у лабі (`k8s-attack-defense-lab/cluster/monitoring/`)
+kube-prometheus-stack = Prometheus Operator + Prometheus + Grafana одним
+Helm-чартом. Встановлюється `make monitoring` у namespace з PSA
+`restricted`. Вимкнено node-exporter: йому потрібні `hostNetwork`,
+`hostPID`, `hostPath` — це рівень `privileged`, а лаба побудована саме
+для того, щоб такого не було.
+
+### Як перевірити
+```powershell
+cd C:\Users\vkryt\Cybersecurity\secscan-operator
+make test
+make test-alerts                      # потрібен Docker Desktop
+kubectl kustomize config/monitoring   # ServiceMonitor, PrometheusRule, RBAC, ConfigMap
+```
+У лабі (Kali): `make cluster monitoring`, потім
+`kubectl apply -k <шлях до secscan-operator>/config/monitoring` і
+`make grafana` → http://localhost:3000, тека SecScan.
+
+### Питання зі співбесіди
+- *Counter чи gauge для кількості сканувань?* Counter (тільки росте),
+  а аналізують `rate()`/`increase()`; після рестарту процесу counter
+  скидається, і `rate` це коректно обробляє.
+- *Що таке кардинальність і чому мітка `url` прийнятна?* Кількість серій =
+  добуток значень міток. Одна серія на HeaderScan — сотні, не мільйони.
+  Ніколи не кладіть у мітки необмежені значення (ID запиту, IP клієнта).
+- *Як тестувати алерти?* `promtool test rules`: синтетичні серії + очікувані
+  алерти; перевіряти і спрацювання, і мовчання.
+- *Навіщо `for:` в алерті?* Щоб короткий стрибок не будив людину вночі.
+- *Як захищено `/metrics`?* HTTPS + bearer token; manager робить
+  TokenReview і SubjectAccessReview; доступ — лише з ClusterRole на
+  non-resource URL `/metrics`.
+- *Чому відсутня серія краща за 0 для «ще не оцінено»?* 0 означав би
+  «оцінка нижча за F» і запустив би алерт; відсутні дані порівняння просто
+  не дають.

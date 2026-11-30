@@ -1,0 +1,225 @@
+{
+  "title": "SecScan operator — security headers",
+  "uid": "secscan-operator",
+  "description": "Security-header grades of every HeaderScan, scan results and alerts. Source: github.com/vladyslav-krutii/secscan-operator",
+  "tags": ["secscan", "security", "kubernetes"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "links": [
+    { "title": "secscan-operator", "type": "link", "url": "https://github.com/vladyslav-krutii/secscan-operator", "targetBlank": true },
+    { "title": "SecScan", "type": "link", "url": "https://github.com/vladyslav-krutii/secscan", "targetBlank": true }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Data source",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0
+      },
+      {
+        "name": "namespace",
+        "label": "Namespace",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(secscan_operator_headerscan_min_grade, namespace)", "refId": "ns" },
+        "definition": "label_values(secscan_operator_headerscan_min_grade, namespace)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "text": "All", "value": "$__all" },
+        "refresh": 2,
+        "sort": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Targets",
+      "description": "HeaderScans known to the operator.",
+      "gridPos": { "x": 0, "y": 0, "w": 5, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "count(secscan_operator_headerscan_min_grade{namespace=~\"$namespace\"}) or vector(0)", "instant": true }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none", "graphMode": "none" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Below minimum grade",
+      "description": "Targets whose grade is worse than their spec.minGrade (alert SecScanGradeBelowMinimum).",
+      "gridPos": { "x": 5, "y": 0, "w": 5, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(secscan_operator_headerscan_grade{namespace=~\"$namespace\"} < on (namespace, name, url) secscan_operator_headerscan_min_grade) or vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Blocked by SecScan policy",
+      "description": "Targets refused by SecScan's SSRF guard (private / internal addresses).",
+      "gridPos": { "x": 10, "y": 0, "w": 5, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(secscan_operator_headerscan_blocked{namespace=~\"$namespace\"}) or vector(0)", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "blue", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Firing SecScan alerts",
+      "gridPos": { "x": 15, "y": 0, "w": 9, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "count by (alertname) (ALERTS{alertname=~\"SecScan.*\", alertstate=\"firing\"})", "instant": true, "legendFormat": "{{alertname}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "none",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value_and_name" }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Targets",
+      "description": "Grade, required minimum, score and time since the last scan for every HeaderScan.",
+      "gridPos": { "x": 0, "y": 4, "w": 24, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "grade", "expr": "max by (namespace, name, url) (secscan_operator_headerscan_grade{namespace=~\"$namespace\"})", "instant": true, "format": "table" },
+        { "refId": "min", "expr": "max by (namespace, name, url) (secscan_operator_headerscan_min_grade{namespace=~\"$namespace\"})", "instant": true, "format": "table" },
+        { "refId": "score", "expr": "max by (namespace, name, url) (secscan_operator_headerscan_score{namespace=~\"$namespace\"})", "instant": true, "format": "table" },
+        { "refId": "blocked", "expr": "max by (namespace, name, url) (secscan_operator_headerscan_blocked{namespace=~\"$namespace\"})", "instant": true, "format": "table" },
+        { "refId": "age", "expr": "max by (namespace, name, url) (time() - secscan_operator_headerscan_last_scan_timestamp_seconds{namespace=~\"$namespace\"})", "instant": true, "format": "table" }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        { "id": "organize", "options": {
+            "excludeByName": { "Time": true },
+            "renameByName": {
+              "namespace": "Namespace", "name": "HeaderScan", "url": "URL",
+              "Value #grade": "Grade", "Value #min": "Min grade", "Value #score": "Score",
+              "Value #blocked": "Blocked", "Value #age": "Last scan"
+            }
+        } }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto" } },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": "Grade|Min grade" },
+            "properties": [
+              { "id": "mappings", "value": [ { "type": "value", "options": {
+                "5": { "text": "A", "color": "green" },
+                "4": { "text": "B", "color": "#73BF69" },
+                "3": { "text": "C", "color": "yellow" },
+                "2": { "text": "D", "color": "orange" },
+                "1": { "text": "F", "color": "red" }
+              } } ] },
+              { "id": "custom.cellOptions", "value": { "type": "color-text" } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Blocked" },
+            "properties": [
+              { "id": "mappings", "value": [ { "type": "value", "options": { "0": { "text": "no" }, "1": { "text": "BLOCKED", "color": "blue" } } } ] },
+              { "id": "custom.cellOptions", "value": { "type": "color-text" } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Score" },
+            "properties": [
+              { "id": "min", "value": 0 }, { "id": "max", "value": 100 },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [
+                { "color": "red", "value": null }, { "color": "orange", "value": 40 },
+                { "color": "yellow", "value": 60 }, { "color": "green", "value": 75 } ] } },
+              { "id": "custom.cellOptions", "value": { "type": "gauge", "mode": "basic" } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Last scan" },
+            "properties": [ { "id": "unit", "value": "s" }, { "id": "decimals", "value": 0 } ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Score over time",
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "max by (url) (secscan_operator_headerscan_score{namespace=~\"$namespace\"})", "legendFormat": "{{url}}" }
+      ],
+      "fieldConfig": { "defaults": { "min": 0, "max": 100, "custom": { "lineInterpolation": "stepAfter" } }, "overrides": [] }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Scans by result (per minute)",
+      "description": "success / below_min: graded; blocked: SecScan SSRF policy; rate_limited, unavailable, failed: trouble on SecScan's side.",
+      "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (result) (rate(secscan_operator_scans_total[$__rate_interval])) * 60", "legendFormat": "{{result}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } }, "overrides": [] }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Scan latency (SecScan API, retries included)",
+      "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(secscan_operator_scan_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(secscan_operator_scan_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "p95" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Reconcile errors (controller-runtime)",
+      "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (controller) (rate(controller_runtime_reconcile_errors_total{controller=~\"headerscan|ingress-discovery\"}[$__rate_interval]))", "legendFormat": "{{controller}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] }
+    }
+  ]
+}

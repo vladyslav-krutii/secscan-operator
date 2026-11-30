@@ -1,0 +1,31 @@
+# Tells Prometheus to scrape the operator's /metrics endpoint.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: secscan-operator
+  labels:
+    app.kubernetes.io/name: secscan-operator
+spec:
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: secscan-operator
+  endpoints:
+    - port: https
+      path: /metrics
+      scheme: https
+      interval: 30s
+      # The endpoint checks a bearer token (TokenReview) and the caller's
+      # RBAC (get /metrics, see metrics-reader-binding.yaml).
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tlsConfig:
+        # The manager serves a self-signed certificate. The token is still
+        # checked, so a random pod cannot read metrics; what is NOT protected
+        # is Prometheus talking to a spoofed endpoint. Proper fix:
+        # cert-manager certificate + CA here (see docs/DECISIONS.md D5.6).
+        insecureSkipVerify: true
+      # Our per-target metrics carry a "namespace" label (the HeaderScan's
+      # namespace). Without honorLabels Prometheus would rename it to
+      # exported_namespace and put the operator pod's namespace there
+      # (same approach as kube-state-metrics).
+      honorLabels: true

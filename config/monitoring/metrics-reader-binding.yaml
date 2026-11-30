@@ -1,0 +1,20 @@
+# Lets the lab's Prometheus read the operator's /metrics: the endpoint
+# authorizes "get" on the non-resource URL /metrics (ClusterRole
+# secscan-operator-metrics-reader from config/rbac/metrics_reader_role.yaml,
+# prefixed by config/default).
+#
+# The subject is the Prometheus ServiceAccount created by the lab's
+# kube-prometheus-stack (fullnameOverride: monitoring). Another Prometheus
+# needs its own ServiceAccount here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: secscan-operator-metrics-reader-prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: secscan-operator-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: monitoring-prometheus
+    namespace: monitoring

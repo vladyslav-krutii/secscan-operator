@@ -76,8 +76,13 @@ func (r *HeaderScanReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	var hs secscanv1alpha1.HeaderScan
 	if err := r.Get(ctx, req.NamespacedName, &hs); err != nil {
-		// Deleted between the event and now: nothing to do, not an error.
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			// Deleted: drop its metric series, so Grafana and alerts do
+			// not keep showing a target that no longer exists.
+			forgetTarget(req.Namespace, req.Name)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 
 	now := r.now()
@@ -87,10 +92,12 @@ func (r *HeaderScanReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// SecScan refused this target. Asking again on a timer would only
 		// fill SecScan's logs with blocked-target warnings; the user has to
 		// change the spec (e.g. fix the URL). See D3.3.
-		if meta.IsStatusConditionTrue(hs.Status.Conditions, secscanv1alpha1.ConditionBlockedByPolicy) {
+		if isBlocked(&hs) {
+			recordTarget(&hs)
 			return ctrl.Result{}, nil
 		}
 		if next := hs.Status.NextScanTime; next != nil && now.Before(next.Time) {
+			recordTarget(&hs) // metrics right after an operator restart
 			return ctrl.Result{RequeueAfter: next.Sub(now)}, nil
 		}
 	}
@@ -103,7 +110,9 @@ func (r *HeaderScanReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	defer cancel()
 	start := time.Now()
 	result, scanErr := r.Scanner.Scan(scanCtx, hs.Spec.URL)
-	log.V(1).Info("scan finished", "url", hs.Spec.URL, "duration", time.Since(start), "error", scanErr)
+	elapsed := time.Since(start)
+	log.V(1).Info("scan finished", "url", hs.Spec.URL, "duration", elapsed, "error", scanErr)
+	observeScan(scanResultLabel(&hs, result, scanErr), elapsed)
 
 	now = r.now()
 	requeue := r.applyScanResult(&hs, result, scanErr, now)
@@ -116,7 +125,38 @@ func (r *HeaderScanReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// exponential backoff (5 ms ... ~16 min).
 		return ctrl.Result{}, fmt.Errorf("updating status: %w", err)
 	}
+	recordTarget(&hs)
 	return requeue, nil
+}
+
+// isBlocked reports whether SecScan's policy refused this HeaderScan's target.
+func isBlocked(hs *secscanv1alpha1.HeaderScan) bool {
+	return meta.IsStatusConditionTrue(hs.Status.Conditions, secscanv1alpha1.ConditionBlockedByPolicy)
+}
+
+// scanResultLabel turns a scan outcome into the "result" metric label.
+func scanResultLabel(hs *secscanv1alpha1.HeaderScan, result *secscan.ScanResult, err error) string {
+	switch {
+	case err == nil:
+		minimum := hs.Spec.MinGrade
+		if minimum == "" {
+			minimum = DefaultMinGrade
+		}
+		if !result.Grade.AtLeast(secscan.Grade(minimum)) {
+			return resultBelowMin
+		}
+		return resultSuccess
+	case errors.Is(err, secscan.ErrBlockedByPolicy):
+		return resultBlocked
+	case errors.Is(err, secscan.ErrInvalidTarget):
+		return resultInvalid
+	case errors.Is(err, secscan.ErrRateLimited), errors.Is(err, secscan.ErrBusy):
+		return resultRateLimited
+	case errors.Is(err, secscan.ErrUnavailable):
+		return resultUnavailable
+	default:
+		return resultFailed
+	}
 }
 
 // applyScanResult writes the outcome of a scan into hs.Status, emits an

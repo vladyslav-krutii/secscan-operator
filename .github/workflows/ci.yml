@@ -35,6 +35,9 @@ jobs:
       - run: go vet ./...
       # make test downloads kube-apiserver + etcd (envtest) and runs all tests.
       - run: make test TEST_FLAGS=-race
+      # promtool (pinned Prometheus image): the rules are valid and the alert
+      # unit tests in config/monitoring/tests pass.
+      - run: make test-alerts
       - run: go build ./...
 
   lint:

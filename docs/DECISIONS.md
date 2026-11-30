@@ -339,3 +339,109 @@ create/delete HeaderScan (у Фазі 6 це буде окремий шмато�
 - сканування — один GET без тіла, як звичайний браузер.
 
 Глибше — у THREAT_MODEL.md (Фаза 7).
+
+## Фаза 5 — спостережуваність
+
+### D5.1 У лабі не було Grafana — додано мінімальний моніторинг
+Завдання казало «підключити до наявної Grafana лаби», але в
+k8s-attack-defense-lab її немає (лише ідея в `docs/NEXT.md`; Grafana є в
+SecScan, але як docker-compose поза кластером). Рішення: у лабу додано
+`make monitoring` — kube-prometheus-stack **94.2.2** (Prometheus Operator
+v0.95.2, Prometheus, Grafana) у namespace `monitoring` з PSA
+`restricted`, так само як там ставляться Kyverno і Falco (Helm, версія
+чарту зафіксована, values у `cluster/monitoring/values.yaml`). Вимкнено
+все, що потребує більше прав або не стосується проєкту: node-exporter
+(hostNetwork/hostPID → PSA privileged), kube-state-metrics, правила й
+дашборди кластера, Alertmanager (у локальній лабі нікому слати алерти).
+Пароль Grafana генерує чарт (у Secret), у git його немає.
+
+### D5.2 Метрики: `secscan_operator_*`, на наявному endpoint manager-а
+Метрики реєструються в registry controller-runtime і віддаються тим самим
+HTTPS `/metrics` (з TokenReview + SubjectAccessReview), що й вбудовані
+`controller_runtime_*`. Префікс `secscan_operator_` відрізняє їх від
+метрик самого SecScan (`secscan_*`), якщо обидва потраплять в один
+Prometheus.
+
+| Метрика | Тип | Мітки |
+|---|---|---|
+| `secscan_operator_headerscan_grade` | gauge (A=5 … F=1) | namespace, name, url |
+| `secscan_operator_headerscan_min_grade` | gauge | namespace, name, url |
+| `secscan_operator_headerscan_score` | gauge 0–100 | namespace, name, url |
+| `secscan_operator_headerscan_blocked` | gauge 0/1 | namespace, name, url |
+| `secscan_operator_headerscan_last_scan_timestamp_seconds` | gauge | namespace, name, url |
+| `secscan_operator_headerscan_interval_seconds` | gauge | namespace, name, url |
+| `secscan_operator_scans_total` | counter | result |
+| `secscan_operator_scan_duration_seconds` | histogram | — |
+
+### D5.3 Оцінка як число, а мінімум — окрема метрика
+Prometheus зберігає лише числа. A=5 … F=1 дозволяє порівняння
+`grade < min_grade` прямо в PromQL, без окремої метрики «порушено».
+Grafana перетворює числа назад на літери (value mappings).
+
+### D5.4 Gauge з status на кожному reconcile; видалення серій
+- Gauges виставляються зі `status` при кожному reconcile, навіть коли
+  сканування ще не настав час. Після рестарту оператора метрики
+  відновлюються одразу, а не через годину.
+- Видалений HeaderScan → `DeletePartialMatch` прибирає його серії. Змінений
+  URL → стару серію з міткою `url` прибирає перед записом нової.
+- `grade` і `score` **не** публікуються, доки ціль жодного разу не
+  оцінено (наприклад, заблоковану). Відсутня серія ≠ 0: алерт «нижче
+  мінімуму» не спрацьовує на відсутніх даних.
+- Лічильник `scans_total` заздалегідь створює всі значення `result` з 0,
+  щоб `rate()` і алерти працювали ще до першої помилки.
+- Кардинальність: одна серія на HeaderScan на gauge. Прийнятно для сотень
+  цілей; мітка `url` — бо в Grafana потрібна адреса, а не хеш-ім'я.
+
+### D5.5 `honorLabels: true` у ServiceMonitor
+Метрики мають мітку `namespace` (namespace HeaderScan). Без `honorLabels`
+Prometheus перейменував би її на `exported_namespace` і підставив namespace
+поду оператора. Так само робить kube-state-metrics. Ризик (ціль може
+підробити мітки) прийнятний: це наш власний оператор.
+
+### D5.6 TLS до `/metrics`: `insecureSkipVerify` (поки що)
+Manager віддає самопідписаний сертифікат; Prometheus не перевіряє його, але
+**токен перевіряється**: без права `get /metrics` метрики не прочитати.
+Незахищеним лишається лише підміна endpoint-а для Prometheus.
+Правильно — cert-manager і CA в ServiceMonitor; це додаткова залежність у
+лабі, записано як можливе розширення.
+
+### D5.7 Чотири алерти (PrometheusRule) з unit-тестами promtool
+- `SecScanGradeBelowMinimum` (warning, 5 хв) — головний.
+- `SecScanTargetBlocked` (info, 10 хв) — хтось просить сканувати
+  внутрішню адресу; система працює як задумано, але це варто бачити.
+- `SecScanScanStale` (warning) — останній скан давніший за
+  `2 × interval + 15 хв`; заблоковані цілі виключено (їх навмисно не
+  сканують повторно).
+- `SecScanScansFailing` (warning) — > 5 невдалих сканів (429/503/недоступний)
+  за 30 хв протягом 15 хв.
+
+`make test-alerts` перевіряє правила (`promtool check rules`) і запускає
+тести (`config/monitoring/tests/alerts_test.yaml`): алерт спрацьовує, коли
+треба, і **мовчить**, коли не треба (оцінка A, ціль без оцінки,
+заблокована ціль, «for» ще не минув). Promtool береться з офіційного
+образу Prometheus, закріпленого за digest; той самий крок у CI.
+PrometheusRule — єдине джерело правил; `hack/promrules` лише розгортає
+його `spec` у звичайний файл правил для promtool.
+
+### D5.8 Дашборд — JSON-файл у репо, ConfigMap через kustomize
+`config/monitoring/dashboards/secscan-operator.json` — звичайний JSON
+(його можна відредагувати в Grafana й вставити назад). Kustomize
+`configMapGenerator` загортає його в ConfigMap з міткою
+`grafana_dashboard: "1"`; sidecar Grafana сам підхоплює його з будь-якого
+namespace (`searchNamespace: ALL`) у теку `SecScan`. Джерело даних —
+змінна `${datasource}`, тож дашборд працює з будь-яким Prometheus.
+
+### D5.9 `config/monitoring` окремо від `config/default`
+ServiceMonitor і PrometheusRule — CRD Prometheus Operator; у кластері без
+нього `kubectl apply -k config/default` упав би. Тому моніторинг —
+окремий kustomize-набір, який застосовують після `make monitoring`.
+ClusterRoleBinding дає ServiceAccount Prometheus лаби
+(`monitoring/monitoring-prometheus`) право `get /metrics`.
+
+### D5.10 Що перевірено живцем у Фазі 5, а що — у Фазі 6
+Фаза 5 на живому kind-кластері лаби: стек моніторингу встановлюється під
+PSA restricted, Prometheus завантажує правила, Grafana підхоплює дашборд
+з ConfigMap. Збір метрик із **розгорнутого** оператора (ServiceMonitor →
+HTTPS + токен) перевіряється у Фазі 6, де оператор уперше розгортається в
+кластер (захищений образ, RBAC, NetworkPolicy) — інакше довелося б двічі
+писати маніфести розгортання.

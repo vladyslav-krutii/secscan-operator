@@ -61,6 +61,17 @@ test: export KUBEBUILDER_ASSETS = $(abspath $(shell go tool setup-envtest use $(
 test: setup-envtest ## Run unit and envtest tests (CI adds -race, which needs cgo)
 	go test $(TEST_FLAGS) ./... -coverprofile=cover.out
 
+##@ Monitoring
+
+# promtool from the official Prometheus image, pinned by digest.
+PROMETHEUS_IMAGE ?= prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+
+.PHONY: test-alerts
+test-alerts: ## Check and unit-test the alerting rules with promtool (needs Docker)
+	go run ./hack/promrules config/monitoring/prometheus-rules.yaml bin/alerts.rules.yaml
+	docker run --rm -v "$(CURDIR):/work" -w /work --entrypoint promtool $(PROMETHEUS_IMAGE) check rules bin/alerts.rules.yaml
+	docker run --rm -v "$(CURDIR):/work" -w /work --entrypoint promtool $(PROMETHEUS_IMAGE) test rules config/monitoring/tests/alerts_test.yaml
+
 .PHONY: tidy
 tidy: ## Tidy go.mod / go.sum
 	go mod tidy

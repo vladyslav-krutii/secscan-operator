@@ -1,0 +1,82 @@
+# Alerting rules for secscan-operator. Tested with promtool:
+#   make test-alerts   (tests: config/monitoring/tests/alerts_test.yaml)
+#
+# Grades are numbers in the metrics: A=5, B=4, C=3, D=2, F=1.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: secscan-operator
+  labels:
+    app.kubernetes.io/name: secscan-operator
+spec:
+  groups:
+    - name: secscan-operator
+      rules:
+        # The main alert of the project: a site's security headers are worse
+        # than its owner said is acceptable (spec.minGrade).
+        - alert: SecScanGradeBelowMinimum
+          expr: |
+            secscan_operator_headerscan_grade
+              < on (namespace, name, url)
+            secscan_operator_headerscan_min_grade
+          # Scans are at most every 5m; one bad result is already real, but
+          # 5m rides out a scrape that lands mid-update.
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Security headers of {{ $labels.url }} are below the required grade"
+            description: >-
+              HeaderScan {{ $labels.namespace }}/{{ $labels.name }} scored grade
+              value {{ $value }} (A=5 ... F=1), below its minGrade.
+              See: kubectl -n {{ $labels.namespace }} describe headerscan {{ $labels.name }}
+
+        # SecScan's SSRF guard refused the target. Informational: the system
+        # works as designed, but someone asked to scan something internal.
+        - alert: SecScanTargetBlocked
+          expr: secscan_operator_headerscan_blocked == 1
+          for: 10m
+          labels:
+            severity: info
+          annotations:
+            summary: "SecScan refused to scan {{ $labels.url }} (SSRF policy)"
+            description: >-
+              HeaderScan {{ $labels.namespace }}/{{ $labels.name }} points at a
+              target SecScan does not allow (private, internal or non-http(s)
+              address). It is not retried until its spec changes.
+
+        # A target has not been scanned for much longer than its interval:
+        # the operator or SecScan is stuck. Blocked targets are excluded on
+        # purpose (they are never rescanned).
+        - alert: SecScanScanStale
+          expr: |
+            (
+              time() - secscan_operator_headerscan_last_scan_timestamp_seconds
+                > on (namespace, name, url)
+              2 * secscan_operator_headerscan_interval_seconds + 900
+            )
+            unless on (namespace, name, url)
+            secscan_operator_headerscan_blocked == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.url }} has not been scanned for too long"
+            description: >-
+              HeaderScan {{ $labels.namespace }}/{{ $labels.name }} was last
+              scanned {{ $value | humanizeDuration }} ago, more than twice its
+              interval. Check the operator logs and SecScan.
+
+        # Many scans fail for reasons on SecScan's side (rate limit, busy,
+        # unreachable): the operator keeps retrying, but nothing is graded.
+        - alert: SecScanScansFailing
+          expr: |
+            sum(increase(secscan_operator_scans_total{result=~"rate_limited|unavailable|failed"}[30m])) > 5
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "secscan-operator: scans keep failing"
+            description: >-
+              {{ $value | humanize }} scans failed in the last 30 minutes
+              (rate limited, SecScan unreachable or other errors).
