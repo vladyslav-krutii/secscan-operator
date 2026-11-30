@@ -25,8 +25,16 @@ jobs:
           go-version-file: go.mod   # uses the `toolchain` line: go1.27.4
       - name: Verify go.mod / go.sum are tidy
         run: go mod tidy -diff
+      - name: Verify generated code (CRD, RBAC, DeepCopy) is up to date
+        run: |
+          make generate manifests
+          git diff --exit-code -- api config || {
+            echo "::error::Generated files are stale: run 'make generate manifests' and commit."
+            exit 1
+          }
       - run: go vet ./...
-      - run: go test ./... -race -coverprofile=cover.out
+      # make test downloads kube-apiserver + etcd (envtest) and runs all tests.
+      - run: make test TEST_FLAGS=-race
       - run: go build ./...
 
   lint:

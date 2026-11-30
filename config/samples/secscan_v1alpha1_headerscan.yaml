@@ -1,0 +1,14 @@
+# A HeaderScan grades one URL every hour; the operator fills in .status.
+#   kubectl apply -f config/samples/secscan_v1alpha1_headerscan.yaml
+#   kubectl get headerscans   (short name: hs)
+apiVersion: secscan.dev/v1alpha1
+kind: HeaderScan
+metadata:
+  labels:
+    app.kubernetes.io/name: secscan-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: github
+spec:
+  url: https://github.com
+  interval: 1h     # Go duration, 5m..168h (default 1h)
+  minGrade: B      # A-F; below it the Degraded condition is set (default B)

@@ -26,7 +26,36 @@ It is the third part of one system:
 | **secscan-operator** (this repo) | `HeaderScan` CRD + controller + `secscan` CLI; calls SecScan **only through its public API** |
 | [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Grafana) where both run |
 
-> **Status: Phase 1 — API client and CLI.** See [Roadmap](#roadmap).
+> **Status: Phase 2 — `HeaderScan` CRD.** The controller logic (scanning,
+> status updates) lands in Phase 3. See [Roadmap](#roadmap).
+
+## The `HeaderScan` resource
+
+| Field | Type | Validation (enforced by the API server, CEL/OpenAPI) |
+|---|---|---|
+| `spec.url` | string | absolute `http`/`https` URL with a host, no `user:pass@`, max 2048 chars |
+| `spec.interval` | duration | `5m` – `168h`, default `1h` |
+| `spec.minGrade` | `A`–`F` | default `B` |
+| `status.grade`, `status.score` | | last result; `score` 0–100 |
+| `status.missingHeaders` | []string | headers the target did not send |
+| `status.lastScanTime`, `status.nextScanTime` | time | |
+| `status.conditions` | | `Ready`, `Degraded`, `BlockedByPolicy` |
+
+The CRD deliberately does **not** reject private or internal addresses:
+SecScan's SSRF guard is the single place that decides what may be scanned,
+and the operator reports its refusal as `BlockedByPolicy`.
+`status` is a subresource, so permission to edit a `HeaderScan` does not
+include permission to fake its grade.
+
+Expected `kubectl get` output once the controller fills in status (Phase 3):
+
+```text
+$ kubectl get hs
+NAME     URL                  GRADE   SCORE   MIN   READY   LAST SCAN   AGE
+github   https://github.com   B       83      B     True    2m          1h
+```
+
+Install the CRD into a cluster: `kubectl apply -f config/crd/bases/`.
 
 ## CLI: `secscan scan`
 
@@ -76,14 +105,21 @@ As a CI gate (GitHub Actions, SecScan as a service container):
 
 ## Quick start (developer)
 
-Requires Go 1.27 (the exact toolchain is pinned in `go.mod`) and
+Requires Go 1.27 (the exact toolchain is pinned in `go.mod`), GNU make and
 [golangci-lint](https://golangci-lint.run) v2.
 
 ```sh
-make help     # list targets
-make verify   # vet + lint + test
-make build    # bin/secscan
+make help                # list targets
+make verify              # vet + lint + test (unit + envtest)
+make generate manifests  # regenerate DeepCopy, CRD and RBAC after editing api/
+make build               # bin/secscan
+docker build -t secscan-operator:dev .
 ```
+
+Code generators (`controller-gen`, `setup-envtest`) are pinned in the
+`tool` block of `go.mod` and run with `go tool`; nothing to install globally.
+`make test` downloads kube-apiserver and etcd for [envtest](https://book.kubebuilder.io/reference/envtest)
+into `bin/k8s` on first run.
 
 ## Roadmap
 
@@ -91,7 +127,7 @@ make build    # bin/secscan
 |---|---|---|
 | 0 | Scaffold: Go module, Makefile, golangci-lint, CI | done |
 | 1 | `pkg/secscan` API client + `secscan scan` CLI (CI gate) | done |
-| 2 | `HeaderScan` CRD (kubebuilder, CEL validation) | |
+| 2 | `HeaderScan` CRD (kubebuilder, CEL validation) | done |
 | 3 | Controller: status, conditions, events, requeue | |
 | 4 | Ingress auto-discovery | |
 | 5 | Prometheus metrics, Grafana dashboard, alerts | |

@@ -34,9 +34,32 @@ vet: ## Run go vet
 lint: ## Run golangci-lint (config: .golangci.yml)
 	golangci-lint run
 
+##@ Code generation (tools pinned in go.mod `tool` block, run with `go tool`)
+# Package paths are explicit: controller-gen v0.23 does not expand "./..." on Windows.
+
+# Kubernetes version of the kube-apiserver/etcd binaries envtest runs.
+# Matches k8s.io/api v0.37 in go.mod.
+ENVTEST_K8S_VERSION ?= 1.37.0
+# Extra go test flags, e.g. make test TEST_FLAGS=-race (CI does this).
+TEST_FLAGS ?=
+
+.PHONY: manifests
+manifests: ## Generate CRD and RBAC YAML (config/) from the +kubebuilder markers
+	go tool controller-gen rbac:roleName=manager-role crd paths="./api/v1alpha1" paths="./internal/controller" output:crd:artifacts:config=config/crd/bases
+
+.PHONY: generate
+generate: ## Generate DeepCopy methods (zz_generated.deepcopy.go)
+	go tool controller-gen object:headerFile="hack/boilerplate.go.txt" paths="./api/v1alpha1"
+
+.PHONY: setup-envtest
+setup-envtest: ## Download kube-apiserver and etcd for envtest into bin/k8s
+	go tool setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir bin
+
 .PHONY: test
-test: ## Run unit tests (CI adds -race, which needs cgo)
-	go test ./... -coverprofile=cover.out
+# Exported only for this target: envtest finds its binaries through it.
+test: export KUBEBUILDER_ASSETS = $(abspath $(shell go tool setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir bin -p path))
+test: setup-envtest ## Run unit and envtest tests (CI adds -race, which needs cgo)
+	go test $(TEST_FLAGS) ./... -coverprofile=cover.out
 
 .PHONY: tidy
 tidy: ## Tidy go.mod / go.sum

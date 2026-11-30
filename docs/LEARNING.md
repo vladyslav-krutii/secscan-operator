@@ -205,3 +205,159 @@ docker rm -f secscan
   (SSRF з боку оператора).
 - *Як тестувати HTTP-клієнт без мережі?* `httptest.NewServer` — справжній
   сервер на localhost з потрібними відповідями.
+
+## Фаза 2 — CRD `HeaderScan` (kubebuilder)
+
+### Що таке CRD і оператор — аналогія
+Kubernetes — це база даних об'єктів (Pod, Service, Ingress) плюс
+**контролери**, які доводять реальність до описаного стану. **CRD**
+(CustomResourceDefinition) додає в цю базу *новий тип* об'єктів — у нас
+`HeaderScan`. Після встановлення CRD працюють `kubectl get headerscans`,
+RBAC, `kubectl explain` — як для вбудованих типів. **Оператор** = CRD +
+контролер, що розуміє цей тип. Аналогія: CRD — нова форма-бланк у
+держустанові, контролер — працівник, який обробляє заповнені бланки.
+
+Документація: <https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/custom-resources/>
+
+### Spec і Status
+- `spec` — **що хоче користувач** (URL, інтервал, мінімальна оцінка).
+  Пише людина або GitOps.
+- `status` — **що побачив контролер** (оцінка, бал, умови). Пише лише
+  оператор.
+
+`+kubebuilder:subresource:status` (`api/v1alpha1/headerscan_types.go:132`)
+робить status окремим під-ресурсом `/status`: звичайний `update` змінює
+тільки spec, а status — тільки `update headerscans/status`. Тому в RBAC це
+два різні права, і користувач з правом редагувати HeaderScan **не може
+підробити оцінку A**. Це перевіряє тест
+`TestStatusCannotBeSetThroughMainResource` (`api/v1alpha1/validation_test.go:162`).
+
+### Маркери `+kubebuilder:...` → YAML
+Коментарі-маркери в Go-коді — вхід для генератора **controller-gen**:
+- `make generate` пише `zz_generated.deepcopy.go` (методи копіювання);
+- `make manifests` пише CRD (`config/crd/bases/secscan.dev_headerscans.yaml`)
+  і ClusterRole (`config/rbac/role.yaml`).
+
+Згенеровані файли не редагують руками: змінюють маркер і перегенеровують.
+CI перевіряє, що згенеровані файли актуальні (`git diff --exit-code`).
+
+### Валідація: OpenAPI-схема + CEL
+API-сервер відхиляє невалідний об'єкт **до того**, як його побачить
+контролер. Два рівні:
+1. **OpenAPI-схема** — прості правила: `Enum=A;B;C;D;F` (рядок 21),
+   `MinLength`, `MaxLength`, `Pattern`, `Minimum`/`Maximum`, `default`.
+2. **CEL** (Common Expression Language) — `XValidation:rule=...` (рядки
+   34–37 і 47): маленькі вирази, які обчислює API-сервер. Наприклад
+   `isURL(self)`, `url(self).getScheme() in ['http','https']`,
+   `duration(self) >= duration('5m')`. `self` — значення поля.
+
+Це та сама мова CEL, що в Kyverno `ValidatingPolicy` у лабі і в
+Kubernetes `ValidatingAdmissionPolicy` — одна навичка на три місця.
+
+Чому `!isURL(self) || ...` (рядок 35): якщо рядок не URL, функція `url()`
+впаде з помилкою; так правило пропускає цей випадок, а про невалідний URL
+повідомляє перше правило — користувач бачить зрозуміле повідомлення.
+
+`Type=string` (рядок 45) потрібен, бо `metav1.Duration` — Go-структура, і
+controller-gen без підказки не знає, що в JSON це рядок `"1h"`.
+
+Документація: <https://kubernetes.io/docs/reference/using-api/cel/>,
+<https://book.kubebuilder.io/reference/markers/crd-validation>
+
+### Conditions — стандартний спосіб показати стан
+`Conditions []metav1.Condition` з `+listType=map` і `+listMapKey=type`
+(рядок 99): список, де кожен `type` зустрічається один раз (Ready,
+Degraded, BlockedByPolicy). У кожної умови є `status` (True/False/Unknown),
+`reason` (CamelCase, для машин), `message` (для людей) і
+`lastTransitionTime`. Константи типів і причин — рядки 109–128. Так роблять
+вбудовані ресурси (`kubectl describe deployment` → Conditions), тож
+`kubectl wait --for=condition=Ready hs/github` працюватиме «з коробки».
+
+### `omitempty` vs `omitzero` — баг, який знайшов тест
+`json:"interval,omitempty"` **не** пропускає структуру, навіть порожню.
+`metav1.Duration{}` серіалізувався як `"0s"`, API-сервер бачив явне
+значення, default `1h` не застосовувався, а CEL-правило «≥ 5m» відхиляло
+об'єкт. `omitzero` (рядок 53, Go 1.24+) пропускає нульове значення будь-
+якого типу. Урок: тест проти справжнього API-сервера ловить те, чого
+unit-тест Go-структури ніколи б не побачив.
+
+`Score *int32` (рядок 74) — вказівник з тієї ж причини, що й у Фазі 1:
+0 — справжній бал, `nil` — «ще не сканували».
+
+### Scheme і DeepCopy
+- **Scheme** (`cmd/main.go:35`) — словник «Go-тип ↔ apiVersion/kind».
+  `AddToScheme` (рядки 40–41) реєструє вбудовані типи і наш HeaderScan.
+  Без цього клієнт не знав би, як перетворити JSON з API на
+  `*HeaderScan`. `+groupName=secscan.dev` (`api/v1alpha1/groupversion_info.go:9`)
+  задає групу.
+- **DeepCopy** (`api/v1alpha1/zz_generated.deepcopy.go:38`): об'єкти з
+  кешу контролера спільні; змінювати їх напряму не можна, тільки копію.
+  controller-gen пише ці методи за нас, а `DeepCopyObject` робить
+  HeaderScan `runtime.Object` — інтерфейсом, який вимагає вся бібліотека.
+
+### Printer columns і short name
+`+kubebuilder:printcolumn` (рядки 134–140) — колонки `kubectl get hs`:
+URL, Grade, Score, Min, Ready, Last Scan, Age. JSONPath
+`.status.conditions[?(@.type=="Ready")].status` дістає статус умови Ready.
+`shortName=hs` (рядок 133) дає `kubectl get hs`.
+
+### RBAC-маркери
+`+kubebuilder:rbac:...` (`internal/controller/headerscan_controller.go:31-32`)
+→ `config/rbac/role.yaml`. Лише `get/list/watch` на HeaderScan і
+`get/update/patch` на `headerscans/status`. Найменші привілеї з першого
+дня: зламаний контролер не зможе видаляти чужі HeaderScan.
+
+### Manager (`cmd/main.go`)
+`ctrl.NewManager` (рядок 86) — «серце» controller-runtime: спільний кеш
+(informers), клієнт, метрики, health-проби, leader election. Контролери
+реєструються в ньому (`SetupWithManager`; `For(&HeaderScan{})` означає
+«буди мене при зміні HeaderScan»). `SetupSignalHandler` (рядок 118)
+скасовує context на SIGTERM, коли Kubernetes зупиняє под.
+
+### envtest — справжній API-сервер у тестах
+`internal/testenv/testenv.go:71` запускає **справжні** бінарники
+kube-apiserver і etcd (їх завантажує `make setup-envtest`) і встановлює CRD
+з `config/crd/bases` (рядок 87). Немає kubelet і контролерів — поди не
+запускаються, але валідація, defaults і `/status` працюють як у кластері.
+`TestMain` (`api/v1alpha1/validation_test.go:30`) запускає його **один
+раз** на пакет.
+
+`apierrors.IsInvalid(err)` (рядок 116) перевіряє, що API-сервер відповів
+422 Invalid. Тест з `unstructured` (рядок 127) надсилає «сирий» JSON, як
+`kubectl` з YAML з помилкою, бо через Go-тип рядок `"1 hour"` у Duration не
+передати.
+
+### Інструменти через `go tool` (Go 1.24+)
+Блок `tool (...)` у `go.mod` (рядок 114) фіксує версії controller-gen і
+setup-envtest; хеші — у `go.sum`. `go tool controller-gen ...` збирає і
+запускає саме цю версію. Без глобальних встановлень і «у мене працює».
+
+### Як перевірити
+```powershell
+cd C:\Users\vkryt\Cybersecurity\secscan-operator
+make test                     # unit + envtest (перший раз качає ~100 МБ)
+go test ./api/... -run TestInvalidSpecsAreRejected -v
+make generate manifests       # не має змінити жодного файлу
+git status --short
+Select-String -Path config\crd\bases\secscan.dev_headerscans.yaml -Pattern "rule:"
+```
+
+### Питання зі співбесіди
+- *Чим spec відрізняється від status і навіщо status subresource?* Spec —
+  бажаний стан від користувача, status — спостережений стан від
+  контролера. Subresource розділяє їх на рівні API і RBAC: право змінити
+  spec не дає права змінити status.
+- *Де валідувати CR: CEL чи webhook?* CEL, коли достатньо даних самого
+  об'єкта: працює в API-сервері, без окремого сервісу, сертифікатів і
+  точки відмови. Webhook — коли потрібні зовнішні дані або мутація.
+- *Чому CRD не блокує приватні IP?* Рішення про SSRF має бути в одному
+  місці — в SecScan, який резолвить DNS і перевіряє кожен редирект. Копія
+  в CEL була б неповною і давала б хибне відчуття безпеки.
+- *Що таке conditions і чому не просто поле `phase`?* Кілька незалежних
+  аспектів (Ready, Degraded, BlockedByPolicy), кожен з причиною, текстом і
+  часом переходу. Так радять Kubernetes API conventions, і це працює з
+  `kubectl wait`.
+- *Навіщо DeepCopy?* Об'єкти з кешу спільні між goroutine; змінювати
+  можна лише глибоку копію, інакше зіпсуєш кеш для всіх.
+- *Що таке envtest?* Справжні kube-apiserver + etcd без kubelet —
+  інтеграційні тести CRD і контролерів без кластера.

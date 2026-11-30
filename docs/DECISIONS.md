@@ -119,3 +119,84 @@ cobra — стандарт де-факто (kubectl, helm, kubebuilder). `main.g
 з'єднує процес (аргументи, stdout/stderr, Ctrl+C, код виходу); команди
 тестуються в тому самому процесі через `Execute(ctx, args, out, errOut)`.
 `--timeout` — загальний бюджет команди, разом з повторами.
+
+## Фаза 2 — CRD `HeaderScan`
+
+### D2.1 Група `secscan.dev`: kubebuilder `--domain dev --group secscan`
+API-група в kubebuilder = `<group>.<domain>`, тому `secscan` + `dev` дає
+рівно `secscan.dev`. Ресурс — `headerscans.secscan.dev`, версія
+`v1alpha1`: «alpha» чесно каже, що схема ще може змінитися.
+
+### D2.2 kubebuilder згенеровано окремо і перенесено вибірково (виконання D0.4)
+kubebuilder v4.16.0 встановлено через `go install …@v4.16.0` (бінарників
+для Windows у релізах немає). Згенеровано в тимчасовій теці, перенесено:
+`api/`, `cmd/main.go`, `config/`, `internal/controller/`, `PROJECT`,
+`Dockerfile`, `.dockerignore`. **Не** перенесено: `.devcontainer`, їхні
+GitHub workflows (є свій CI), `test/e2e` (своє e2e — у Фазі 6), `AGENTS.md`,
+їхній `.golangci.yml`. Ліцензійний заголовок Apache замінено на MIT
+(`hack/boilerplate.go.txt`), бо репо під MIT.
+
+### D2.3 Інструменти генерації закріплені в `go.mod` (`tool`), а не в Makefile
+Kubebuilder качає controller-gen і setup-envtest shell-скриптом з
+`[ -f … ]` і `ln -sf` — на Windows це не працює, і версія фіксується лише
+рядком у Makefile. Замість цього `go get -tool …`: версії
+(`controller-gen v0.23.0`, `setup-envtest` з гілки `release-0.25`) лежать
+у `go.mod`, хеші — у `go.sum`, запуск — `go tool controller-gen`. Плюс: Go
+перевіряє хеші інструментів так само, як залежностей. Мінус: залежності
+інструментів потрапляють у `go.mod` як `// indirect` — прийнятно.
+
+### D2.4 controller-gen: явні шляхи пакетів
+controller-gen v0.23 на Windows не розгортає шаблон `./...` («no Go files
+in …»). Тому `paths="./api/v1alpha1" paths="./internal/controller"`. Нові
+пакети з маркерами треба буде додати в Makefile.
+
+### D2.5 Валідація на рівні API-сервера (OpenAPI + CEL), а не webhook
+Усе, що можна перевірити без зовнішніх даних, перевіряє сам API-сервер:
+- `url`: 1–2048 символів, `isURL`, схема лише http/https, обов'язковий
+  хост, **без облікових даних** (`user:pass@`) — секрет у CR бачить кожен,
+  хто має `get headerscans`.
+- `interval`: формат Go duration, від 5m до 168h, default `1h`. Нижня
+  межа захищає ліміт SecScan (10/хв): 50 цілей × раз на 5 хв = 10/хв.
+- `minGrade`: enum A–F, default `B` (GitHub має B — поріг «добре, але не
+  ідеально»).
+- `status.score` 0–100, `status.grade` enum.
+
+Webhook відкинуто: окремий сервер, сертифікати, відкритий порт, і він
+потрібен лише для перевірок, які CEL не вміє.
+
+**CRD навмисно НЕ блокує приватні IP.** Рішення «куди можна сканувати»
+належить SecScan (його SSRF-guard резолвить DNS, перевіряє кожен редирект).
+Копія цієї логіки в CEL була б неповною (DNS не резолвить) і давала б
+хибне відчуття захисту. Оператор лише відображає відмову SecScan як
+`BlockedByPolicy`.
+
+### D2.6 RBAC контролера мінімальний уже зараз
+Kubebuilder за замовчуванням дає контролеру `create/update/patch/delete`
+на HeaderScan і `update` на `finalizers`. Контролеру Фази 3 потрібні лише
+`get/list/watch` + запис `status`. Права на створення/видалення з'являться
+у Фазі 4 (auto-discovery), де вони справді потрібні. Повний розбір кожного
+дієслова — у Фазі 6.
+
+### D2.7 `cmd/main.go` без webhook-сервера, JSON-логи за замовчуванням
+Webhook-ів немає → не створюємо webhook-сервер і не відкриваємо порт 9443.
+Логи `zap` у production-режимі (JSON), `--zap-devel` вмикає читабельні.
+Метрики — HTTPS з authn/authz (як у kubebuilder), HTTP/2 вимкнено
+(CVE-2023-44487, «Rapid Reset»).
+
+### D2.8 Тести валідації — через envtest, на стандартному `testing`
+Тести створюють об'єкти в справжньому kube-apiserver (envtest) і
+перевіряють, що схема приймає/відхиляє. Ginkgo/Gomega з шаблону kubebuilder
+відкинуто: один стиль тестів на весь репо (table-driven `testing`, як у
+Фазі 1), менше «магії» для навчання. Якщо бінарників envtest немає, тест
+**падає**, а не пропускається — пропущений тест у CI виглядає зеленим.
+
+### D2.9 `interval` з `omitzero`
+`metav1.Duration` — структура, і `omitempty` структури не пропускає. Go-клієнт
+надсилав би `"0s"`, і default `1h` ніколи б не спрацював (кожен CR від
+оператора падав би на правилі «≥ 5m»). Знайдено тестом
+`TestDefaultsAreApplied`. `omitzero` (Go 1.24+) пропускає нульове значення.
+
+### D2.10 Базові образи Dockerfile закріплені за digest уже зараз
+`golang:1.27.4-bookworm@sha256:…` і
+`gcr.io/distroless/static-debian12:nonroot@sha256:…`. Решта посилення
+образу (read-only rootfs, SBOM, підпис) — Фаза 6.

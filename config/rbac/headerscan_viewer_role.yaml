@@ -1,0 +1,29 @@
+# This rule is not used by the project secscan-operator itself.
+# It is provided to allow the cluster admin to help manage permissions for users.
+#
+# Grants read-only access to secscan.dev resources.
+# This role is intended for users who need visibility into these resources
+# without permissions to modify them. It is ideal for monitoring purposes and limited-access viewing.
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: secscan-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: headerscan-viewer-role
+rules:
+- apiGroups:
+  - secscan.dev
+  resources:
+  - headerscans
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - secscan.dev
+  resources:
+  - headerscans/status
+  verbs:
+  - get
