@@ -1,0 +1,39 @@
+# Ingress auto-discovery: the operator creates one HeaderScan per host.
+#   kubectl apply -f config/samples/ingress_discovery.yaml
+#   kubectl get hs -l secscan.dev/ingress-uid
+# shop.example.com is under spec.tls, so it is scanned over https;
+# blog.example.com over http. Deleting the Ingress deletes both HeaderScans
+# (ownerReferences + garbage collection).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+  annotations:
+    secscan.dev/scan: "true"       # opt-in; only the exact value "true" counts
+    secscan.dev/interval: "6h"     # optional, 5m..168h (default 1h)
+    secscan.dev/min-grade: "A"     # optional, A-F (default B)
+spec:
+  tls:
+    - hosts: [shop.example.com]
+      secretName: shop-tls
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: shop
+                port:
+                  number: 80
+    - host: blog.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: blog
+                port:
+                  number: 80

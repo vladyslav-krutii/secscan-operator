@@ -271,3 +271,71 @@ spec, тож предикат пропускає тільки справжні �
 `--secscan-url=http://secscan.secscan.svc.cluster.local` — Service
 `secscan` (порт 80) з `secscan/k8s/base/service.yaml`. Прапорці
 `--secscan-rate-limit` (10) і `--secscan-timeout` (30 с).
+
+## Фаза 4 — автовиявлення Ingress
+
+### D4.1 Opt-in анотацією `secscan.dev/scan: "true"`
+Скануються лише Ingress, де анотацію поставили явно, і лише значення
+`"true"` (не `"yes"`, не `"1"`). Сканування — це вихідні запити до сайту;
+власник Ingress має погодитися. Додаткові анотації:
+`secscan.dev/interval` і `secscan.dev/min-grade` переносяться в spec;
+їх перевіряє CRD (CEL), а помилка показується як Warning-подія на Ingress.
+
+### D4.2 Один HeaderScan на хост; URL — корінь хоста
+Для кожного різного `spec.rules[].host` — один HeaderScan на
+`<scheme>://<host>/`. Схема `https`, якщо хост є в `spec.tls[].hosts`,
+інакше `http`. Шляхи не скануємо окремо: заголовки безпеки зазвичай
+однакові для всього хоста, а N шляхів × M хостів швидко з'їли б ліміт
+SecScan. Хости-wildcard (`*.example.com`) і правила без хоста пропускаємо —
+вони не називають конкретний сайт.
+
+### D4.3 Ім'я HeaderScan: `<ingress>-<sha256(host)[:10 hex]>`
+Детерміноване (той самий Ingress + хост = те саме ім'я, тож reconcile
+ідемпотентний), завжди валідне (до 51 символу) і не розкриває хост в імені.
+Хост зберігається в анотації `secscan.dev/host`. Мітка
+`secscan.dev/ingress-uid` = UID Ingress (ім'я може мати 253 символи, а
+значення мітки — лише 63).
+
+### D4.4 Прибирання: ownerReference + явне видалення
+- Ingress видалили → HeaderScan видаляє **garbage collector** Kubernetes
+  через `ownerReferences` (контролер нічого не робить).
+- Хост прибрали з Ingress або вимкнули анотацію → контролер видаляє
+  «зайві» HeaderScan сам.
+
+Видаляємо лише те, що (1) має нашу мітку **і** (2) чий controller-owner —
+саме цей Ingress. Мітку може поставити будь-хто з правом редагувати
+HeaderScan; ownerReference з UID підробити набагато важче.
+
+### D4.5 Чужий HeaderScan ніколи не перезаписуємо
+Якщо ім'я вже зайняте HeaderScan-ом, яким цей Ingress не керує, контролер
+відмовляється (подія `HeaderScanFailed`), а не «усиновлює» його.
+`controllerutil.SetControllerReference` сам цього **не** гарантує: він
+відмовляє лише коли є *інший* controller-owner, а об'єкт без власника
+спокійно забирає. Знайдено тестом `TestIngressDoesNotTakeOverForeignHeaderScan`.
+
+### D4.6 Значення за замовчуванням пишемо явно
+Без анотацій оператор ставить `interval: 1h`, `minGrade: B` (як default
+CRD), а не залишає поля порожніми. Інакше API-сервер підставляв би default,
+`CreateOrUpdate` щоразу бачив би «різницю» і робив зайвий Update. Тест
+`TestIngressReconcileIsIdempotent` перевіряє, що повторний reconcile не
+змінює `resourceVersion`.
+
+### D4.7 Watch: Ingress (spec або анотації) + власні HeaderScan
+- Зміна анотацій **не** збільшує `generation` Ingress, тому предикат —
+  `GenerationChanged OR AnnotationChanged`.
+- `Owns(&HeaderScan{})`: якщо хтось видалить чи змінить наш HeaderScan,
+  контролер відновить його. Оновлення status (кожен скан) generation не
+  змінюють і ігноруються.
+
+### D4.8 Прапорець `--enable-ingress-discovery` (за замовчуванням увімкнено)
+Можна вимкнути, і тоді операторові не потрібні права на Ingress і на
+create/delete HeaderScan (у Фазі 6 це буде окремий шматок RBAC).
+
+### D4.9 Ризик: хто може поставити анотацію
+Будь-хто з правом редагувати Ingress у своєму namespace може змусити
+оператор сканувати довільний хост, який він впише в Ingress. Обмеження:
+- SecScan блокує внутрішні адреси (SSRF-guard) → `BlockedByPolicy`;
+- інтервал ≥ 5 хв і спільний ліміт 10/хв → це не інструмент DoS;
+- сканування — один GET без тіла, як звичайний браузер.
+
+Глибше — у THREAT_MODEL.md (Фаза 7).

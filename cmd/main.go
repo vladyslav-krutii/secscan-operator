@@ -55,6 +55,7 @@ func main() {
 		secscanURL           string
 		secscanRatePerMinute int
 		secscanTimeout       time.Duration
+		ingressDiscovery     bool
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0",
 		"Address of the metrics endpoint: :8443 for HTTPS, :8080 for HTTP, 0 to disable.")
@@ -73,6 +74,8 @@ func main() {
 		"Maximum SecScan requests per minute from this operator (SecScan allows 10/min per client).")
 	flag.DurationVar(&secscanTimeout, "secscan-timeout", secscan.DefaultTimeout,
 		"Timeout of one HTTP request to SecScan.")
+	flag.BoolVar(&ingressDiscovery, "enable-ingress-discovery", true,
+		"Create a HeaderScan for every host of an Ingress annotated secscan.dev/scan: \"true\".")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -128,6 +131,16 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "headerscan")
 		os.Exit(1)
+	}
+	if ingressDiscovery {
+		if err := (&controller.IngressReconciler{
+			Client:   mgr.GetClient(),
+			Scheme:   mgr.GetScheme(),
+			Recorder: mgr.GetEventRecorder("secscan-operator"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "ingress-discovery")
+			os.Exit(1)
+		}
 	}
 	// +kubebuilder:scaffold:builder
 

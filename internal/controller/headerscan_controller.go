@@ -32,6 +32,8 @@ const (
 	// DefaultInterval is used if spec.interval is somehow empty (the CRD
 	// defaults it to 1h, so this is only a safety net).
 	DefaultInterval = time.Hour
+	// DefaultMinGrade matches the CRD default of spec.minGrade.
+	DefaultMinGrade secscanv1alpha1.Grade = "B"
 	// MinRetryDelay is the shortest wait after a temporary failure, so a
 	// broken SecScan is never hammered (no hot loop).
 	MinRetryDelay = 30 * time.Second
@@ -178,7 +180,7 @@ func (r *HeaderScanReconciler) applySuccess(hs *secscanv1alpha1.HeaderScan, resu
 
 	minimum := secscan.Grade(hs.Spec.MinGrade)
 	if minimum == "" {
-		minimum = secscan.GradeB
+		minimum = secscan.Grade(DefaultMinGrade)
 	}
 	if result.Grade.AtLeast(minimum) {
 		msg := fmt.Sprintf("Grade %s (score %d) meets the minimum %s", result.Grade, result.Score, minimum)

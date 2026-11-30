@@ -26,8 +26,8 @@ It is the third part of one system:
 | **secscan-operator** (this repo) | `HeaderScan` CRD + controller + `secscan` CLI; calls SecScan **only through its public API** |
 | [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Grafana) where both run |
 
-> **Status: Phase 3 — controller.** HeaderScans are scanned and their
-> status, conditions and Events are kept up to date. See [Roadmap](#roadmap).
+> **Status: Phase 4 — Ingress auto-discovery.** HeaderScans are scanned,
+> and annotated Ingresses get one automatically per host. See [Roadmap](#roadmap).
 
 ## The `HeaderScan` resource
 
@@ -72,6 +72,30 @@ github   https://github.com   B       83      B     True    2m          1h
 ```
 
 Install the CRD into a cluster: `kubectl apply -f config/crd/bases/`.
+
+## Ingress auto-discovery
+
+Annotate an Ingress and the operator creates one `HeaderScan` per host
+([sample](config/samples/ingress_discovery.yaml)):
+
+```yaml
+metadata:
+  annotations:
+    secscan.dev/scan: "true"     # opt-in (exactly "true")
+    secscan.dev/interval: "6h"   # optional
+    secscan.dev/min-grade: "A"   # optional
+```
+
+- Hosts listed under `spec.tls` are scanned over `https`, others over
+  `http`; wildcard hosts are skipped.
+- The HeaderScans are owned by the Ingress (`ownerReferences`): deleting the
+  Ingress deletes them; removing a host or the annotation deletes the
+  matching ones.
+- A HeaderScan the operator did not create is never overwritten or
+  deleted, even if its name or labels collide.
+- Bad annotation values are rejected by the CRD and reported as a
+  `Warning` Event on the Ingress.
+- Disable with `--enable-ingress-discovery=false`.
 
 ## CLI: `secscan scan`
 
@@ -145,7 +169,7 @@ into `bin/k8s` on first run.
 | 1 | `pkg/secscan` API client + `secscan scan` CLI (CI gate) | done |
 | 2 | `HeaderScan` CRD (kubebuilder, CEL validation) | done |
 | 3 | Controller: status, conditions, events, requeue | done |
-| 4 | Ingress auto-discovery | |
+| 4 | Ingress auto-discovery | done |
 | 5 | Prometheus metrics, Grafana dashboard, alerts | |
 | 6 | Least-privilege RBAC, hardened image, supply chain, e2e on kind | |
 | 7 | Docs: diagram, threat model, interview notes | |

@@ -486,3 +486,122 @@ go test ./internal/controller/ -run TestManagerEndToEnd -v
   кожна спроба — хибний сигнал безпеки в логах і метриках SecScan.
 - *Update чи Patch для status?* Patch з MergeFrom — лише різниця, без
   конфлікту версій при паралельному редагуванні spec.
+
+## Фаза 4 — автовиявлення Ingress
+
+### Ідея
+Замість того щоб писати HeaderScan вручну, власник застосунку ставить на
+свій Ingress анотацію `secscan.dev/scan: "true"` (рядок 39 у
+`internal/controller/ingress_controller.go`), і оператор сам створює
+HeaderScan на кожен хост. Аналогія: cert-manager так само дивиться на
+Ingress з анотацією і сам створює Certificate.
+
+### Два контролери, один manager
+`IngressReconciler` стежить за Ingress і **створює** HeaderScan.
+`HeaderScanReconciler` (Фаза 3) стежить за HeaderScan і **сканує**. Вони не
+викликають один одного напряму — спілкуються через API-сервер: перший
+пише об'єкт, другий отримує watch-подію. Кожен контролер робить одну
+річ — так їх легко тестувати окремо. `cmd/main.go:135` реєструє другий
+контролер, якщо не вимкнено `--enable-ingress-discovery`.
+
+### Reconcile = «бажане мінус фактичне»
+`Reconcile` рахує **бажаний** набір імен (`desired`), потім:
+1. для кожного бажаного — `CreateOrUpdate` (рядок 161);
+2. усе наше, чого немає в бажаному, — видалити (`deleteLeftovers`, рядок 219).
+
+Це той самий принцип, що в Deployment → ReplicaSet → Pod, і в
+`kubectl apply --prune`.
+
+### `controllerutil.CreateOrUpdate` (рядок 161)
+Отримує об'єкт (або бере порожній), викликає твою функцію-«мутатор», яка
+виставляє поля, і робить `Create`, якщо об'єкта немає, або `Update`, лише
+якщо щось змінилося. Повертає, що сталося (`Created`, `Updated`,
+`Unchanged`). Функція, передана як аргумент і яка змінює `hs` ззовні, — це
+**замикання** (closure): вона бачить змінні `ing`, `t`, `hs` з
+навколишньої функції.
+
+### ownerReferences і garbage collector
+`SetControllerReference(ing, hs, scheme)` (рядок 170) записує в
+`hs.metadata.ownerReferences` посилання на Ingress (kind, name, **UID**,
+`controller: true`). Коли Ingress видаляють, garbage collector Kubernetes
+сам видаляє всі об'єкти, що на нього посилаються (каскадне видалення).
+Тому при видаленні Ingress контролер нічого не робить (рядок 74).
+
+У envtest garbage collector-а немає (немає kube-controller-manager), тому
+тест перевіряє наявність ownerReference, а не саме видалення — його
+перевірить e2e на kind у Фазі 6.
+
+Документація: <https://kubernetes.io/docs/concepts/architecture/garbage-collection/>
+
+### Баг безпеки, знайдений тестом (рядок 167)
+`SetControllerReference` відмовляє, лише якщо в об'єкта **вже є інший**
+контролер-власник. HeaderScan, створений людиною (власника немає),
+він «усиновив» би, а `CreateOrUpdate` переписав би його spec. Тобто
+користувач з правом редагувати Ingress міг би перехопити чужий HeaderScan,
+вгадавши ім'я. Виправлення: якщо об'єкт уже існує
+(`ResourceVersion != ""`) і ним керує не цей Ingress — відмова. Тест
+`TestIngressDoesNotTakeOverForeignHeaderScan` (`ingress_controller_test.go:201`).
+
+Так само при видаленні (рядок 233): не довіряємо лише мітці (її може
+поставити будь-хто), перевіряємо `metav1.IsControlledBy`.
+
+### Детерміновані імена й хеш (рядок 143)
+`sha256.Sum256([]byte(host))` (рядок 144) повертає масив `[32]byte`;
+`sum[:5]` — **зріз** (slice) перших 5 байтів, `hex.EncodeToString` робить
+з них 10 hex-символів. Те саме введення — те саме ім'я, тому повторний
+reconcile знаходить той самий об'єкт, а не створює новий. Хеш також
+гарантує валідне ім'я навіть для дивних хостів.
+
+### Map як множина
+`seen := map[string]bool{}` (рядок 114 і далі) — у Go немає типу set;
+`map[string]bool` з `if seen[h]` — стандартний прийом (відсутній ключ дає
+`false`). `slices.SortFunc` впорядковує результат, щоб порядок не залежав
+від порядку в Ingress.
+
+### Кілька помилок: `errors.Join` (рядки 96, 242)
+Якщо один хост не вдався (погана анотація), інші все одно обробляються, а
+всі помилки повертаються разом через `errors.Join`. controller-runtime
+повторить reconcile з backoff.
+
+### Predicates для Ingress (рядок 257)
+Зміна анотації **не** збільшує `metadata.generation` (generation росте
+лише від spec). Тому `predicate.Or(GenerationChangedPredicate{},
+AnnotationChangedPredicate{})`: реагуємо на зміну хостів/TLS **або**
+анотацій. `Owns(&HeaderScan{})` (рядок 264) — якщо хтось видалить наш
+HeaderScan, Ingress буде reconciled і HeaderScan відновиться.
+
+### RBAC (рядки 60–61)
+Додано `get/list/watch` на `networking.k8s.io/ingresses` і
+`create/update/patch/delete` на `headerscans`. Це ширше, ніж у Фазі 3, — і
+саме тому автовиявлення можна вимкнути прапорцем; у Фазі 6 права
+розділимо.
+
+### Тест і `-count=3`
+`go test -count=3` запускає тести тричі в одному процесі — так ловлять
+«плаваючі» тести. Перший прогін знайшов, що імена контролерів реєструються
+глобально; тестовий manager отримав `SkipNameValidation`
+(`manager_test.go:50`).
+
+### Як перевірити
+```powershell
+cd C:\Users\vkryt\Cybersecurity\secscan-operator
+make test
+go test ./internal/controller/ -run "TestIngress" -v
+go test ./internal/controller/ -count=3
+```
+
+### Питання зі співбесіди
+- *Як оператор прибирає за собою?* ownerReferences → garbage collector при
+  видаленні власника; для «власник живий, але ресурс уже не потрібен» —
+  явне видалення в reconcile (desired − actual).
+- *Чим label відрізняється від ownerReference для визначення «моє»?*
+  Мітку може поставити будь-хто з правом edit; ownerReference містить UID
+  власника. Безпечно — перевіряти обидва.
+- *Що таке adoption і чому він небезпечний?* Контролер «забирає» існуючий
+  об'єкт без власника. Без перевірки це дає перехопити чужий ресурс через
+  збіг імені.
+- *Чому зміна анотації не запускає контролер з GenerationChangedPredicate?*
+  generation росте лише від зміни spec; анотації — metadata.
+- *Як зробити reconcile ідемпотентним?* Детерміновані імена, явні значення
+  полів (без покладання на server-side defaults), `CreateOrUpdate`, що пише
+  лише при реальній різниці.

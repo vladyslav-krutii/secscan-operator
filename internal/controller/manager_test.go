@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	secscanv1alpha1 "github.com/vladyslav-krutii/secscan-operator/api/v1alpha1"
@@ -43,6 +45,9 @@ func TestManagerEndToEnd(t *testing.T) {
 		Scheme:                 env.Scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"}, // no ports in tests
 		HealthProbeBindAddress: "0",
+		// Controller names are registered process-wide (for metrics); allow
+		// this test to build a new manager on every run of go test -count=N.
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +55,13 @@ func TestManagerEndToEnd(t *testing.T) {
 	if err := (&HeaderScanReconciler{
 		Client:   mgr.GetClient(),
 		Scanner:  scanner,
+		Recorder: mgr.GetEventRecorder("secscan-operator-test"),
+	}).SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&IngressReconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("secscan-operator-test"),
 	}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
@@ -78,6 +90,14 @@ func TestManagerEndToEnd(t *testing.T) {
 	eventually(t, 15*time.Second, func() bool {
 		return meta.IsStatusConditionTrue(get(t, private).Status.Conditions, secscanv1alpha1.ConditionBlockedByPolicy)
 	}, "private HeaderScan never got BlockedByPolicy=True")
+
+	// Ingress discovery: annotate an Ingress, and both controllers chain
+	// up: Ingress -> HeaderScan created -> scanned -> grade in status.
+	ing := newIngress(t, map[string]string{AnnotationScan: "true"}, nil, "shop.example.com")
+	eventually(t, 15*time.Second, func() bool {
+		hs, ok := ownedScans(t, ing)["http://shop.example.com/"]
+		return ok && hs.Status.Grade == "B"
+	}, "annotated Ingress never got a scanned HeaderScan")
 }
 
 // eventually polls cond until it is true or timeout passes.
