@@ -61,6 +61,18 @@ test: export KUBEBUILDER_ASSETS = $(abspath $(shell go tool setup-envtest use $(
 test: setup-envtest ## Run unit and envtest tests (CI adds -race, which needs cgo)
 	go test $(TEST_FLAGS) ./... -coverprofile=cover.out
 
+##@ Deploy (lab, from WSL/Linux)
+
+IMAGE ?= ghcr.io/vladyslav-krutii/secscan-operator
+
+.PHONY: deploy-lab
+deploy-lab: ## Policy first, then the signed operator image, then monitoring
+	bash hack/deploy-lab.sh
+
+.PHONY: pin
+pin: ## Pin config/overlays/lab to the digest of a release: make pin TAG=0.1.0
+	bash hack/pin.sh $(IMAGE) $(TAG)
+
 ##@ Security scans (the CI "security" job runs these)
 
 GOSEC_VERSION       ?= v2.30.0

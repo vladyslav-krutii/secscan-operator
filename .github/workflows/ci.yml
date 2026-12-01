@@ -5,9 +5,8 @@ on:
     branches: [main]
   pull_request:
 
-# Read-only by default; jobs ask for more only when they need it.
-permissions:
-  contents: read
+# Nothing by default; every job asks for what it needs.
+permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -16,13 +15,15 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod   # uses the `toolchain` line: go1.27.4
+          go-version-file: go.mod # uses the `toolchain` line: go1.27.4
       - name: Verify go.mod / go.sum are tidy
         run: go mod tidy -diff
       - name: Verify generated code (CRD, RBAC, DeepCopy) is up to date
@@ -42,6 +43,8 @@ jobs:
 
   lint:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,3 +55,117 @@ jobs:
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+      - name: GoReleaser config is valid
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.3
+          args: check
+
+  # Same commands as `make security` locally. Every scanner is a gate:
+  # a finding fails the job (accepted findings: .trivyignore.yaml, #nosec
+  # with a reason in the code).
+  security:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # upload gosec SARIF to GitHub code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks scans the whole history
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install trivy and gitleaks (pinned, SHA-256 checked)
+        run: |
+          bash hack/install-ci-tools.sh trivy gitleaks
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: gitleaks (secrets in the git history)
+        run: make secrets
+      - name: govulncheck (known vulnerabilities in reachable code)
+        run: make vulncheck
+      - name: gosec (static security analysis)
+        run: make gosec
+      - name: Upload gosec results to code scanning
+        if: always() && hashFiles('gosec.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: gosec.sarif
+          category: gosec
+      - name: trivy fs (vulnerable dependencies, secrets)
+        run: make trivy-fs
+      - name: trivy config (rendered manifests, Dockerfiles)
+        run: make trivy-config
+
+  # The image that would ship, scanned before anything else uses it.
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install trivy (pinned, SHA-256 checked)
+        run: |
+          bash hack/install-ci-tools.sh trivy
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Build image
+        run: docker build --provenance=false -t secscan-operator:ci .
+      - name: Check the image runs as non-root
+        run: |
+          user=$(docker image inspect secscan-operator:ci --format '{{.Config.User}}')
+          echo "image user: $user"
+          [ "$user" = "65532:65532" ]
+      - name: trivy image (HIGH/CRITICAL with a fix available)
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 secscan-operator:ci
+
+  # The whole system on a real cluster: SecScan (its signed image, from its
+  # repo at a pinned commit) + the operator built from this commit.
+  # kind's default CNI does not enforce NetworkPolicy; that is checked live
+  # in the lab (Calico), see docs/SECURITY.md.
+  e2e:
+    runs-on: ubuntu-24.04
+    needs: [test]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out SecScan (pinned commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vladyslav-krutii/secscan
+          ref: 247ef2f580fe3400f1937f7215bbf1e4c72879f6
+          path: secscan
+          persist-credentials: false
+      - name: Install kind (pinned, SHA-256 checked)
+        run: |
+          bash hack/install-ci-tools.sh kind
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Create kind cluster
+        run: kind create cluster --name e2e --wait 120s
+      - name: Build and load the operator image
+        run: |
+          docker build --provenance=false -t secscan-operator:dev .
+          kind load docker-image secscan-operator:dev --name e2e
+      - name: Deploy SecScan (signed image by digest, operator access)
+        run: |
+          kubectl apply -k secscan/k8s/namespace
+          kubectl apply -k secscan/k8s/overlays/kind-operator
+          kubectl -n secscan rollout status deploy/secscan --timeout=180s
+      - name: Deploy the operator
+        run: |
+          bash hack/render-overlay.sh config/overlays/dev | kubectl apply -f -
+          kubectl -n secscan-operator-system rollout status deploy/secscan-operator-controller-manager --timeout=180s
+      - name: e2e checks
+        run: bash hack/e2e.sh
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n secscan-operator-system logs deploy/secscan-operator-controller-manager --tail=100 || true
+          kubectl -n secscan logs deploy/secscan --tail=50 || true

@@ -1,0 +1,13 @@
+# Accepted Trivy findings. Each entry says WHY it is accepted and where the
+# real control is. Reviewed: 2026-12-01.
+misconfigurations:
+  - id: KSV-0125
+    paths:
+      - rendered-lab.yaml
+    statement: >-
+      "Image from an untrusted registry": Trivy only trusts a fixed list of
+      registries and ghcr.io is not on it. Trust here is not the registry
+      name but the signature: Kyverno (config/policy) admits only images
+      signed keyless by this repository's release.yml on a v* tag, pinned
+      by digest. Shown live: signed admitted, unsigned and other-signer
+      denied (docs/SECURITY.md).

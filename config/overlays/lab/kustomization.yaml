@@ -1,0 +1,12 @@
+# The lab deployment: the image published and signed by the release
+# workflow, pinned by digest. Kyverno (config/policy) admits it only because
+# that signature verifies; any other image is denied.
+#   make deploy-lab
+# Update after a release: make pin TAG=<version>
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../default
+images:
+  - name: ghcr.io/vladyslav-krutii/secscan-operator
+    digest: sha256:fae8ffc2917e11b768d6d7a9f81e76119afb6c9796b679cfd4e0a6a770217bdc # 0.1.0-rc.1
