@@ -122,12 +122,13 @@ jobs:
       - name: trivy image (HIGH/CRITICAL with a fix available)
         run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 secscan-operator:ci
 
-  # The whole system on a real cluster: SecScan (its signed image, from its
-  # repo at a pinned commit) + the operator built from this commit.
-  # kind's default CNI does not enforce NetworkPolicy; that is checked live
-  # in the lab (Calico), see docs/SECURITY.md.
+  # The whole system on a real cluster, built the way the lab builds it:
+  # kind + Calico (enforces NetworkPolicy) + Kyverno, from the lab repo at a
+  # pinned commit; SecScan from its repo at a pinned commit (signed image,
+  # its own signature policy); the operator built from this commit.
   e2e:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs: [test]
     permissions:
       contents: read
@@ -142,30 +143,49 @@ jobs:
           ref: 247ef2f580fe3400f1937f7215bbf1e4c72879f6
           path: secscan
           persist-credentials: false
-      - name: Install kind (pinned, SHA-256 checked)
+      - name: Check out the lab (pinned commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vladyslav-krutii/k8s-attack-defense-lab
+          ref: 5db6e6373b922dd768060cfb0951e47aa5a94e1f
+          path: lab
+          persist-credentials: false
+      - name: Install pinned tools (kubectl, helm from the lab; kind)
         run: |
-          bash hack/install-ci-tools.sh kind
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$PWD/bin" >> "$GITHUB_PATH"
-      - name: Create kind cluster
-        run: kind create cluster --name e2e --wait 120s
+          make -C lab kubectl helm
+          bash hack/install-ci-tools.sh kind
+      - name: Create the lab cluster (kind + Calico) and Kyverno
+        run: |
+          make -C lab cluster
+          make -C lab kyverno
       - name: Build and load the operator image
         run: |
           docker build --provenance=false -t secscan-operator:dev .
-          kind load docker-image secscan-operator:dev --name e2e
-      - name: Deploy SecScan (signed image by digest, operator access)
-        run: |
-          kubectl apply -k secscan/k8s/namespace
-          kubectl apply -k secscan/k8s/overlays/kind-operator
-          kubectl -n secscan rollout status deploy/secscan --timeout=180s
-      - name: Deploy the operator
+          kind load docker-image secscan-operator:dev --name k8s-lab
+      - name: Deploy SecScan (its make target, operator-access overlay)
+        run: make -C secscan k8s-deploy K8S_OVERLAY=k8s/overlays/kind-operator
+      # The operator under test is this commit's build: unsigned, so it is
+      # deployed BEFORE the signature policy. The policy is then applied and
+      # checked with server-side dry runs (hack/e2e-admission.sh).
+      - name: Deploy the operator (this commit)
         run: |
           bash hack/render-overlay.sh config/overlays/dev | kubectl apply -f -
           kubectl -n secscan-operator-system rollout status deploy/secscan-operator-controller-manager --timeout=180s
-      - name: e2e checks
+      - name: Apply the Kyverno signature policy
+        run: kubectl apply -k config/policy
+      - name: e2e - HeaderScans, SecScan policy, Ingress discovery, GC
         run: bash hack/e2e.sh
+      - name: e2e - NetworkPolicy (Calico)
+        run: bash hack/e2e-network.sh
+      - name: e2e - Kyverno admission (signed admitted, unsigned denied)
+        run: bash hack/e2e-admission.sh
       - name: Diagnostics on failure
         if: failure()
         run: |
           kubectl get pods -A
+          kubectl get netpol -A
           kubectl -n secscan-operator-system logs deploy/secscan-operator-controller-manager --tail=100 || true
           kubectl -n secscan logs deploy/secscan --tail=50 || true
+          kubectl -n kyverno logs deploy/kyverno-admission-controller --tail=100 || true

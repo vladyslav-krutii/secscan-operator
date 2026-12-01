@@ -97,17 +97,25 @@ When Phase 6 started, govulncheck found **8 vulnerabilities in code paths
 we call**, all in transitive modules (x/net, OpenTelemetry, gRPC). They
 were fixed by raising those modules; govulncheck now reports 0 reachable.
 
-## Verified live vs only in CI
+## Verified live vs in CI
 
-| Claim | Live (lab, Calico) | CI |
+CI's `e2e` job builds the cluster the way the lab does (`make cluster
+kyverno` from the lab repo at a pinned commit: kind + **Calico** +
+**Kyverno**), so NetworkPolicy and admission are checked on every push
+too, by the same scripts used in the lab (`hack/e2e*.sh`).
+
+| Claim | Live (lab) | CI (`e2e` on kind + Calico + Kyverno) |
 |---|---|---|
-| Pod runs non-root, read-only FS, PSA restricted admits it | ✔ running pod | ✔ image user check, trivy config |
-| RBAC is exactly as documented (can / cannot) | ✔ `kubectl auth can-i` | — |
-| Leader election works with trimmed RBAC | ✔ "Successfully acquired lease" | ✔ e2e (pod becomes ready) |
-| Egress only DNS / SecScan / API server | ✔ probes from inside the pod | ✘ kindnet does not enforce NetworkPolicy |
-| `/metrics` only from Prometheus | ✔ other namespace blocked, target up | ✘ (same reason) |
-| Prometheus scrapes, dashboard has data, alerts evaluate | ✔ target up, Grafana queries return data | ✔ promtool rule tests only |
-| Signed image admitted, unsigned / other signer denied | ✔ Kyverno, 4 cases above | ✔ `cosign verify` in release.yml (no Kyverno in CI) |
-| Public URL graded, private IP `BlockedByPolicy` | ✔ `hack/e2e.sh` in the lab | ✔ `hack/e2e.sh` on kind |
+| Pod runs non-root, read-only FS, PSA restricted admits it | ✔ running pod | ✔ pod starts in a `restricted` namespace; image user check; trivy config |
+| RBAC is exactly as documented (can / cannot) | ✔ `kubectl auth can-i` | ✔ indirectly: the operator works with it; no can-i matrix |
+| Leader election works with trimmed RBAC | ✔ "Successfully acquired lease" | ✔ pod becomes ready |
+| Egress only DNS / SecScan / API server | ✔ `hack/e2e-network.sh` | ✔ `hack/e2e-network.sh` |
+| `/metrics` only from Prometheus pods in `monitoring` | ✔ (+ real Prometheus target up) | ✔ (a pod labelled like Prometheus; no Prometheus stack in CI) |
+| Prometheus scrapes, dashboard has data, alerts fire | ✔ target up, Grafana queries, `SecScanGradeBelowMinimum` / `SecScanTargetBlocked` firing | ✔ promtool rule tests only |
+| Signed image admitted; unsigned, other signer, by-tag denied | ✔ `hack/e2e-admission.sh` | ✔ `hack/e2e-admission.sh` (real Kyverno, Rekor) + `cosign verify` in release.yml |
+| Public URL graded, private IP `BlockedByPolicy` | ✔ `hack/e2e.sh` | ✔ `hack/e2e.sh` |
 | Ingress → HeaderScan, garbage-collected with the Ingress | ✔ | ✔ |
 | No secrets, no reachable vulns, gosec/trivy clean | ran locally once | ✔ every push |
+
+What remains lab-only: the real Prometheus/Grafana stack (scrape, dashboard,
+alert firing), the RBAC can/cannot matrix, Falco alongside the operator.
