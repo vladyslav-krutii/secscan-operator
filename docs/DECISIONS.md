@@ -571,3 +571,13 @@ Plain HTTP оператор → SecScan, `insecureSkipVerify` для метри�
 
 ### D7.5 INTERVIEW українською, як у SecScan і лабі
 Історія, найважчі знахідки з доказами, 20 запитань, демо, обмеження.
+
+### D7.6 Фінальний реліз v0.1.0 — лише коли все зелене
+Опубліковано після того, як зелені CI всіх трьох репо (оператор
+`844bbef` з e2e на Calico + Kyverno, SecScan `f559f5a` разом з Docs links,
+лаба `a62acce`). Release-workflow сам перевірив підписи образу й
+checksums; незалежно перевірено з ноутбука (`cosign verify`,
+`cosign verify-blob`, хеш архіву в підписаних checksums, анонімний pull,
+`latest` = `0.1.0`). Лабу закріплено на digest `f756d0…` (`config/overlays/lab`),
+передеплоєно `make deploy-lab`, усі 19 перевірок `hack/e2e*.sh` пройшли
+живцем на фінальному образі.

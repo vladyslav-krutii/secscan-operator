@@ -14,10 +14,10 @@ CTX_ARGS=()
 if [ -n "${KUBE_CONTEXT:-}" ]; then CTX_ARGS=(--context "$KUBE_CONTEXT"); fi
 k() { kubectl "${CTX_ARGS[@]}" "$@"; }
 NS=secscan-operator-system
-SIGNED=${SIGNED_IMAGE:-ghcr.io/vladyslav-krutii/secscan-operator@sha256:fae8ffc2917e11b768d6d7a9f81e76119afb6c9796b679cfd4e0a6a770217bdc}
+SIGNED=${SIGNED_IMAGE:-ghcr.io/vladyslav-krutii/secscan-operator@sha256:f756d05a3d2d214383547e62484b643f70ffbf947a13d47141ee902dd016cfcc}
 UNSIGNED=docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 OTHER_SIGNER=ghcr.io/vladyslav-krutii/secscan@sha256:91d9f1653a4f6b57bff9124de7083195fcd845e16a815cb744c4bf64d5dd3c4e
-BY_TAG=ghcr.io/vladyslav-krutii/secscan-operator:0.1.0-rc.1
+BY_TAG=ghcr.io/vladyslav-krutii/secscan-operator:0.1.0
 fail=0
 
 k -n $NS wait nivpol/secscan-operator-verify-image-signature \

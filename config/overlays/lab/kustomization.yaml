@@ -9,4 +9,4 @@ resources:
   - ../../default
 images:
   - name: ghcr.io/vladyslav-krutii/secscan-operator
-    digest: sha256:fae8ffc2917e11b768d6d7a9f81e76119afb6c9796b679cfd4e0a6a770217bdc # 0.1.0-rc.1
+    digest: sha256:f756d05a3d2d214383547e62484b643f70ffbf947a13d47141ee902dd016cfcc # 0.1.0

@@ -70,7 +70,7 @@ decision is Kyverno's, not PSA's:
 
 | Image | Result | Kyverno's reason |
 |---|---|---|
-| `ghcr.io/vladyslav-krutii/secscan-operator@sha256:fae8ff…` (v0.1.0-rc.1, release.yml) | **ADMITTED** | `pod/… created (server dry run)`; the real Deployment runs this digest |
+| `ghcr.io/vladyslav-krutii/secscan-operator@sha256:f756d0…` (**v0.1.0**, release.yml; first shown with v0.1.0-rc.1 `fae8ff…`) | **ADMITTED** | `pod/… created (server dry run)`; the lab's Deployment runs this digest |
 | `docker.io/library/secscan-operator:dev` (same code, built locally) | **DENIED** | `image … does not have a digest` |
 | `docker.io/library/busybox@sha256:a7dbc3…` (unsigned) | **DENIED** | `image is not signed by github.com/vladyslav-krutii/secscan-operator (.github/workflows/release.yml on a v* tag)` |
 | `ghcr.io/vladyslav-krutii/secscan@sha256:91d9f1…` (signed by **SecScan's** CI) | **DENIED** | `expected SAN value to match regex "^https://github\.com/vladyslav-krutii/secscan-operator/…release\.yml@refs/tags/v…", got "https://github.com/vladyslav-krutii/secscan/.github/workflows/ci.yml@refs/heads/main"` |
