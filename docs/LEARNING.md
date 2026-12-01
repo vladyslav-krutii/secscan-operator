@@ -738,3 +738,121 @@ kubectl kustomize config/monitoring   # ServiceMonitor, PrometheusRule, RBAC, Co
 `0644` у `hack/promrules/main.go`: правила не секретні. Урок: «у мене
 працює» на Windows не доводить, що працює на Linux; саме тому CI на
 Linux запускає ті самі команди.
+
+## Фаза 6 — безпека розгортання і ланцюжок постачання
+
+### Шари захисту — аналогія з банком
+- **PSA restricted** — охорона на вході в будівлю: не пустить «в робі»
+  (root, привілеї, хост-доступ), хоч би хто ти був.
+- **Kyverno + підпис** — перевірка посвідчення: пройде лише той, у кого
+  документ видав *конкретний* відділ (наш `release.yml`), а не просто
+  «якийсь справжній документ».
+- **RBAC** — ключі від конкретних кімнат, а не майстер-ключ.
+- **NetworkPolicy** — коридори: з кабінету оператора можна пройти лише до
+  DNS, SecScan і API-сервера.
+- **Сканери в CI** — рентген багажу перед тим, як щось занесуть.
+
+### Під (`config/manager/manager.yaml`)
+- `runAsNonRoot`, `runAsUser: 65532` — distroless «nonroot».
+- `readOnlyRootFilesystem: true` — процес не може записати файл, отже не
+  може й залишити бекдор. Сертифікат метрик controller-runtime тримає в
+  пам'яті (перевірено в коді `metrics/server`), тож це не заважає.
+- `allowPrivilegeEscalation: false`, `capabilities: drop: [ALL]`,
+  `seccompProfile: RuntimeDefault` — це вимоги PSA restricted.
+
+### NetworkPolicy: default deny + три дозволи (`config/network-policy/`)
+1. `default-deny-all` з `podSelector: {}` і обома типами — все заборонено.
+2. Ingress `:8443` лише з подів Prometheus у namespace monitoring.
+3. Egress: kube-dns `:53`, поди SecScan `:8000`, API-сервер `:6443`.
+
+**Дві тонкощі, які легко пропустити:**
+- *Порт після DNAT.* Под ходить на Service `secscan:80`, але політика бачить
+  уже под `:8000`. Те саме з API: не `10.96.0.1:443`, а `172.19.0.3:6443`.
+  Тому `hack/render-overlay.sh` підставляє реальний IP ендпоінта.
+- *AND проти OR.* `namespaceSelector` і `podSelector` в **одному** елементі
+  `from`/`to` — обидві умови разом. У двох елементах — будь-яка з них.
+
+Перевірка зсередини поду без shell: `kubectl debug --profile=restricted
+--image=busybox` додає **ефемерний контейнер**, що ділить мережевий
+namespace поду, — і NetworkPolicy діють на нього так само.
+
+### Помилка kustomize, знайдена живцем
+`namespace: secscan` у `base/kustomization.yaml` діє лише на ресурси
+*бази*. Компонент, підключений в оверлеї, свою NetworkPolicy поклав у
+`default`. `kubectl apply` чесно писав «created», а доступу не було.
+Урок: після деплою перевіряти результат (`kubectl get netpol -A`), а не
+вихід команди.
+
+### RBAC (docs/RBAC.md)
+- ClusterRole — права в усіх namespace; Role — лише в одному (leader
+  election живе в namespace оператора).
+- `headerscans/status` — окремий **підресурс** з окремим правом.
+- `kubectl auth can-i <verb> <resource> --as=system:serviceaccount:<ns>:<sa>`
+  — перевірка «від імені» ServiceAccount. Підступ: `headerscans.secscan.dev/finalizers`
+  kubectl розібрав неправильно і сказав `yes`; з `--subresource=finalizers`
+  — правильне `no`. Перевіряй перевірку.
+
+### Ланцюжок постачання: keyless-підпис (Sigstore)
+1. Тег `v*` запускає `.github/workflows/release.yml`.
+2. GitHub видає workflow OIDC-токен («я — release.yml репо X на тегу Y»).
+3. Cosign обмінює його у **Fulcio** на короткоживучий сертифікат з цією
+   ідентичністю й підписує digest образу.
+4. Підпис записується в **Rekor** — публічний журнал прозорості.
+5. Kyverno перед допуском поду перевіряє: підпис дійсний, сертифікат від
+   Fulcio, ідентичність відповідає регулярці, запис є в Rekor.
+
+Приватного ключа немає взагалі. Довіра — не «у кого ключ», а «хто підписав
+і хто за це поручився». Тому образ SecScan, **справжньо** підписаний, але
+іншим workflow, відхиляється (`expected SAN value to match regex …`).
+
+`verifyDigest: true` — лише за digest: тег можна пересунути на інший
+вміст, digest — ні.
+
+### GoReleaser (`.goreleaser.yaml`)
+`builds` (manager + CLI), `archives`, `sboms` (Syft → SPDX JSON),
+`checksum`, `signs` (cosign sign-blob checksums), `dockers_v2` (buildx,
+amd64+arm64, SBOM-атестація), `docker_signs` (cosign sign за digest).
+`goreleaser release --snapshot --clean --skip=sign,publish` — пробний
+прогін локально, нічого не публікує.
+
+### Сканери і що кожен ловить
+| Інструмент | Що шукає |
+|---|---|
+| gitleaks | секрети в **усій історії** git, не лише в поточних файлах |
+| govulncheck | відомі CVE, і лише ті, що на **досяжному** шляху виклику |
+| gosec | небезпечні патерни в Go (G304 шлях з змінної, G404 слабкий rand…) |
+| trivy fs | вразливі залежності, секрети у файлах |
+| trivy config | misconfig у маніфестах і Dockerfile (KSV-…, DS-…) |
+| trivy image | CVE в пакетах образу |
+
+govulncheck на старті фази знайшов 8 досяжних вразливостей у транзитивних
+модулях — виправлено оновленням (`go get module@latest`, потім тести).
+
+### Як перевірити
+```powershell
+cd C:\Users\vkryt\Cybersecurity\secscan-operator
+make security        # потрібні trivy і gitleaks (scoop install trivy gitleaks)
+cosign verify ghcr.io/vladyslav-krutii/secscan-operator:0.1.0-rc.1 `
+  --certificate-identity-regexp '^https://github\.com/vladyslav-krutii/secscan-operator/\.github/workflows/release\.yml@refs/tags/v' `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+У лабі (Kali, з кореня репо оператора): `make deploy-lab`, потім
+`KUBE_CONTEXT=kind-k8s-lab bash hack/e2e.sh`.
+
+### Питання зі співбесіди
+- *Що таке keyless signing і що тоді «довірене»?* Ідентичність підписанта
+  в сертифікаті Fulcio (workflow + ref) і OIDC-issuer, плюс запис у Rekor.
+  Ключа, який можна вкрасти, немає.
+- *Чому перевіряти ідентичність, а не просто «є підпис»?* Підписати може
+  будь-хто з GitHub Actions. Важливо, *який* workflow якого репо — інакше
+  чужий підписаний образ пройде.
+- *Чому за digest?* Тег змінюваний; digest — хеш вмісту.
+- *Як обмежити egress до API-сервера NetworkPolicy?* ipBlock на IP
+  ендпоінта (після DNAT) і порт 6443; мітками API-сервер не вибрати.
+- *Чому сканувати відрендерені маніфести?* У кластер іде оверлей, а не база
+  з плейсхолдерами; інакше сканер бачить не те, що працює.
+- *Що робить compromised оператор?* Читає Ingress, створює/видаляє
+  HeaderScan, пише status. Не бачить Secrets, не створює поди, мережею —
+  лише DNS/SecScan/API.
+- *Чим `--dry-run=server` корисний для перевірки політик?* Запит проходить
+  усю admission-ланку (включно з webhook-ами), але нічого не створюється.

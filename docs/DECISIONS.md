@@ -445,3 +445,98 @@ PSA restricted, Prometheus завантажує правила, Grafana підх
 HTTPS + токен) перевіряється у Фазі 6, де оператор уперше розгортається в
 кластер (захищений образ, RBAC, NetworkPolicy) — інакше довелося б двічі
 писати маніфести розгортання.
+
+## Фаза 6 — безпека і ланцюжок постачання
+
+### D6.1 Лабу відновлено штатними цілями, SecScan — його власною
+Після перезапуску Docker у кластері були лише Calico і моніторинг.
+Відновлено так, як це зробив би користувач: `make kyverno policies falco`
+у лабі, `make k8s-deploy` у репо SecScan (його політика підпису пропустила
+його підписаний образ). Жодних ручних `kubectl apply` в обхід цілей.
+
+### D6.2 Доступ оператора до SecScan — окремий компонент у репо SecScan
+У SecScan `default-deny-all` без жодного ingress-правила, тож оператор
+отримував тайм-аут. Рішення — опційний компонент
+`k8s/components/operator-access` + оверлей `kind-operator`: одна
+NetworkPolicy, що впускає на 8000 лише поди контролера оператора
+(namespace І мітки). SSRF-guard, rate limit, egress SecScan, PSA, Kyverno
+не змінено — оператор лишається звичайним клієнтом публічного API.
+Відкинуто: дозволити весь namespace оператора (ширше, ніж треба) або
+змінити базу SecScan (зачепило б кожне розгортання).
+
+Помилка, знайдена живцем: перша версія оверлею не мала `namespace:
+secscan`, і NetworkPolicy компонента потрапила в `default`.
+
+### D6.3 Egress до API-сервера — точна адреса ендпоінта, підставлена при деплої
+NetworkPolicy бачить трафік після DNAT Service, тобто
+`172.19.0.3:6443`, а не `10.96.0.1:443`. API-сервер — не под, мітками його
+не вибрати. `hack/render-overlay.sh` читає EndpointSlice `kubernetes` і
+підставляє `/32`; без рендеру apply падає (плейсхолдер `API_SERVER_CIDR`
+не є CIDR) — це навмисно. Відкинуто: `0.0.0.0/0:6443` (будь-який хост на
+6443), що простіше, але ширше.
+
+### D6.4 Ingress на `/metrics` — лише поди Prometheus з namespace monitoring
+namespaceSelector + podSelector в одному елементі (AND). Проби kubelet
+правила не потребують: Calico завжди пускає трафік з вузла.
+
+### D6.5 Підпис: keyless, ідентичність = `release.yml` на тегу `v*`
+Ключа немає — нічого не вкрасти й не ротувати. Kyverno перевіряє регулярку
+`^https://github\.com/vladyslav-krutii/secscan-operator/\.github/workflows/release\.yml@refs/tags/v<semver>(-rc.N)?$`
+і issuer GitHub. Підпис CI з гілки, з PR чи з іншого репо (навіть SecScan)
+не проходить — показано живцем. `verifyDigest: true`: лише за digest.
+Політика охоплює **всі** образи в namespace (`glob: "*"`), не лише наш.
+
+### D6.6 GoReleaser для всього релізу, образ через `dockers_v2`
+Один інструмент: бінарники (manager + CLI для 6 платформ), архіви, Syft
+SPDX SBOM на кожен архів, `checksums.txt`, мультиархітектурний образ
+(buildx, без компілятора в образі — `Dockerfile.goreleaser` лише копіює
+бінарник), SBOM-атестація buildx, `cosign sign` образу за digest і
+`cosign sign-blob --bundle` для checksums. Workflow після публікації сам
+робить `cosign verify` з тією ж ідентичністю, що й Kyverno.
+Права workflow: `contents: write`, `packages: write`, `id-token: write`
+лише в джобі релізу; на рівні workflow — `{}`.
+
+Спершу `v0.1.0-rc.1` (пре-реліз: не рухає `latest`), щоб перевірити ланцюжок
+без «справжньої» версії.
+
+### D6.7 Публікацію робить лише CI
+Локальний токен GitHub не має `write:packages` — і не повинен: образ, який
+можна запушити з ноутбука, не можна відрізнити від підробленого. Тому
+демо «непідписаний відхиляється» використовує образи, які вже існують:
+локальну збірку того самого коду, непідписаний busybox і підписаний
+*чужою* ідентичністю образ SecScan.
+
+### D6.8 Сканери — ворота, а не звіти
+`make security` = gitleaks (уся історія), govulncheck, gosec (SARIF у code
+scanning), trivy fs (vuln, secret), trivy config на **відрендереному**
+оверлеї lab і Dockerfile. Будь-яка знахідка валить CI. Прийняті —
+лише з причиною: `.trivyignore.yaml` (KSV-0125) і `#nosec Gxxx -- reason`.
+`//nolint:gosec` замінено на `#nosec`: standalone gosec розуміє лише його,
+golangci-lint — обидва.
+
+Сканувати відрендерений оверлей, а не сиру базу: база має плейсхолдери
+(`:latest`, `API_SERVER_CIDR`), а в кластер іде саме оверлей.
+
+### D6.9 govulncheck: 8 досяжних вразливостей → 0
+Усі в транзитивних модулях (x/net, OpenTelemetry, gRPC), які тягнуть
+client-go і controller-runtime. Виправлено підняттям цих модулів до
+виправлених версій; тести (unit + envtest) пройшли.
+
+### D6.10 CI-інструменти — бінарники з перевіркою SHA-256
+trivy, gitleaks, kind ставляться `hack/install-ci-tools.sh` з
+контрольними сумами в скрипті (як у лабі). Go-інструменти (gosec,
+govulncheck) — `go run …@vX.Y.Z`: Go перевіряє їх через sumdb.
+
+### D6.11 e2e у CI на kind з SecScan за закріпленим комітом
+SecScan береться з його репо за конкретним SHA (не `main`): тест не
+зламається від чужої зміни, а оновлення — явне. kindnet не застосовує
+NetworkPolicy і в CI немає Kyverno — тому мережу й допуск перевірено
+живцем у лабі (таблиця в SECURITY.md). Те, що перевіряє e2e: публічний URL
+оцінено, приватний — `BlockedByPolicy`, Ingress → HeaderScan →
+каскадне видалення (у Фазі 4 GC не було кому перевірити).
+
+### D6.12 RBAC: прибрано зайве з шаблону kubebuilder
+Leader election: без ConfigMap, Leases лише `get/create/update` —
+перевірено живцем («Successfully acquired lease»). Без `finalizers`.
+Кожне дієслово пояснено в docs/RBAC.md, список «не може» перевірено
+`kubectl auth can-i`.

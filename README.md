@@ -26,8 +26,8 @@ It is the third part of one system:
 | **secscan-operator** (this repo) | `HeaderScan` CRD + controller + `secscan` CLI; calls SecScan **only through its public API** |
 | [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Grafana) where both run |
 
-> **Status: Phase 5 — observability.** Prometheus metrics, tested alerts
-> and a Grafana dashboard, wired into the lab's monitoring. See [Roadmap](#roadmap).
+> **Status: Phase 6 — security & supply chain.** Hardened deployment, signed
+> releases admitted by Kyverno, security scanners and e2e in CI. See [Roadmap](#roadmap).
 
 ## The `HeaderScan` resource
 
@@ -126,9 +126,38 @@ The dashboard ([JSON](config/monitoring/dashboards/secscan-operator.json))
 shows every target's grade, minimum, score and last scan, plus scan results,
 latency and firing alerts; Grafana's sidecar loads it into the *SecScan* folder.
 
+## Deploy and security
+
+```sh
+make deploy-lab   # from WSL/Linux: Kyverno policy first, then the signed image, then monitoring
+```
+
+- **Signed releases.** A `v*` tag runs `release.yml`: GoReleaser builds the
+  image (amd64+arm64) and CLI archives with Syft SBOMs; Cosign signs them
+  keyless with the workflow's GitHub OIDC identity. In the lab, a Kyverno
+  `NamespacedImageValidatingPolicy` admits only images signed by **this
+  repo's `release.yml` on a version tag**, by digest - an unsigned image,
+  or one signed by any other workflow or repo, is denied.
+- **Pod:** distroless nonroot, read-only root FS, no capabilities, PSA
+  `restricted`.
+- **Network:** default deny; egress only DNS, SecScan and the API server;
+  `/metrics` only from Prometheus.
+- **RBAC:** every verb explained in [docs/RBAC.md](docs/RBAC.md).
+- **CI gates:** gitleaks, govulncheck, gosec, Trivy (fs, rendered manifests,
+  image), e2e on kind with SecScan.
+
+Evidence (live in the lab vs CI) is in [docs/SECURITY.md](docs/SECURITY.md).
+
+```sh
+cosign verify ghcr.io/vladyslav-krutii/secscan-operator:<version> \
+  --certificate-identity-regexp '^https://github\.com/vladyslav-krutii/secscan-operator/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## CLI: `secscan scan`
 
 ```sh
+# signed archives on the Releases page, or:
 go install github.com/vladyslav-krutii/secscan-operator/cmd/secscan@latest
 export SECSCAN_API_URL=http://localhost:8000   # or --api
 
@@ -200,11 +229,13 @@ into `bin/k8s` on first run.
 | 3 | Controller: status, conditions, events, requeue | done |
 | 4 | Ingress auto-discovery | done |
 | 5 | Prometheus metrics, Grafana dashboard, alerts | done |
-| 6 | Least-privilege RBAC, hardened image, supply chain, e2e on kind | |
+| 6 | Least-privilege RBAC, hardened image, supply chain, e2e on kind | done |
 | 7 | Docs: diagram, threat model, interview notes | |
 
 ## Docs
 
+- [docs/SECURITY.md](docs/SECURITY.md) — deployment, network, supply chain; live evidence
+- [docs/RBAC.md](docs/RBAC.md) — every permission and why
 - [docs/DECISIONS.md](docs/DECISIONS.md) — every design decision and why (Ukrainian)
 - [docs/LEARNING.md](docs/LEARNING.md) — Go and Kubernetes concepts, phase by phase (Ukrainian)
 
