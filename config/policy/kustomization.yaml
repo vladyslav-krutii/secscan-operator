@@ -1,0 +1,8 @@
+# Admission policy for the operator's namespace. Apply it BEFORE the
+# workload (make deploy-lab does), so no pod is admitted before the check
+# exists:  kubectl apply -k config/policy
+namespace: secscan-operator-system
+namePrefix: secscan-operator-
+resources:
+  - ../namespace
+  - verify-image-signature.yaml

@@ -1,2 +1,6 @@
+# Default deny + three allows. Needs a CNI that enforces NetworkPolicy
+# (the lab uses Calico; kind's default kindnet ignores these objects).
 resources:
-- allow-metrics-traffic.yaml
+  - default-deny.yaml
+  - allow-metrics-from-monitoring.yaml
+  - allow-egress.yaml

@@ -61,7 +61,7 @@ func (b Backoff) delay(attempt int) time.Duration {
 	if half <= 0 {
 		return d
 	}
-	return half + rand.N(half+1) //nolint:gosec // G404: jitter, not a secret
+	return half + rand.N(half+1) // #nosec G404 -- retry jitter, not a secret
 }
 
 // Client calls the SecScan API. It is safe for concurrent use: the

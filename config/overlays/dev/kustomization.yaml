@@ -1,0 +1,22 @@
+# Local development / e2e: the image built on this machine and loaded into
+# kind (no registry, no signature):
+#   docker build -t secscan-operator:dev . && kind load docker-image secscan-operator:dev --name k8s-lab
+#   bash hack/render-overlay.sh config/overlays/dev | kubectl apply -f -
+# Not admitted where config/policy (Kyverno signature check) is applied -
+# which is the point of that policy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../default
+images:
+  - name: ghcr.io/vladyslav-krutii/secscan-operator
+    newName: docker.io/library/secscan-operator
+    newTag: dev
+patches:
+  # The image exists only in the kind nodes: never try a registry.
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never

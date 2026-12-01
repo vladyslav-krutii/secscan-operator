@@ -27,7 +27,7 @@ func main() {
 }
 
 func run(src, dst string) error {
-	data, err := os.ReadFile(src) //nolint:gosec // G304: dev tool, path from the Makefile
+	data, err := os.ReadFile(src) // #nosec G304 G703 -- dev tool, the path comes from our Makefile
 	if err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func run(src, dst string) error {
 	}
 	// Written here, not by shell redirection, so the output directory can be
 	// created the same way on Linux and Windows.
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil { //nolint:gosec // G703: dev tool, path from the Makefile
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil { // #nosec G703 -- dev tool, the path comes from our Makefile
 		return err
 	}
 	header := []byte("# Generated from a PrometheusRule by hack/promrules. Do not edit.\n")
@@ -57,5 +57,5 @@ func run(src, dst string) error {
 	// be able to read the file (the rules are not secret). With 0600 this
 	// passed on Windows, where Docker Desktop ignores file modes, but failed
 	// in CI on Linux.
-	return os.WriteFile(dst, append(header, out...), 0o644) //nolint:gosec // G703/G306: dev tool, path from the Makefile, public content
+	return os.WriteFile(dst, append(header, out...), 0o644) // #nosec G306 G703 -- public content, must be readable by promtool
 }

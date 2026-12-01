@@ -1,0 +1,11 @@
+# Release image, built by GoReleaser (dockers_v2) from binaries it already
+# compiled; buildx puts each platform's binary in $TARGETPLATFORM/.
+# The local/dev image is built by ./Dockerfile instead (compiles inside).
+#
+# distroless/static nonroot: no shell, no package manager, UID 65532.
+# Pinned by digest: a tag can be moved to other content, a digest cannot.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+ARG TARGETPLATFORM
+COPY ${TARGETPLATFORM}/manager /manager
+USER 65532:65532
+ENTRYPOINT ["/manager"]

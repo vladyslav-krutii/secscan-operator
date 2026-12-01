@@ -61,6 +61,36 @@ test: export KUBEBUILDER_ASSETS = $(abspath $(shell go tool setup-envtest use $(
 test: setup-envtest ## Run unit and envtest tests (CI adds -race, which needs cgo)
 	go test $(TEST_FLAGS) ./... -coverprofile=cover.out
 
+##@ Security scans (the CI "security" job runs these)
+
+GOSEC_VERSION       ?= v2.30.0
+GOVULNCHECK_VERSION ?= v1.10.0
+
+.PHONY: security
+security: secrets vulncheck gosec trivy-fs trivy-config ## All security scans
+
+.PHONY: secrets
+secrets: ## gitleaks over the whole git history
+	gitleaks git --no-banner --redact .
+
+.PHONY: vulncheck
+vulncheck: ## govulncheck: known vulnerabilities in code paths we actually call
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+.PHONY: gosec
+gosec: ## gosec static security analysis (writes gosec.sarif for GitHub code scanning)
+	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -exclude-generated -fmt sarif -out gosec.sarif -stdout -verbose text ./...
+
+.PHONY: trivy-fs
+trivy-fs: ## trivy: vulnerable dependencies and secrets in the repository
+	trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --skip-dirs bin --skip-dirs dist .
+
+.PHONY: trivy-config
+trivy-config: ## trivy: misconfigurations in the RENDERED manifests (overlays) and Dockerfiles
+	kubectl kustomize config/overlays/lab -o bin/rendered-lab.yaml
+	trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore.yaml bin/rendered-lab.yaml
+	trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore.yaml --skip-dirs bin --skip-dirs config --skip-dirs dist .
+
 ##@ Monitoring
 
 # promtool from the official Prometheus image, pinned by digest.

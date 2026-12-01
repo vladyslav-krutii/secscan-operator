@@ -1,0 +1,51 @@
+# 3) Egress: exactly three destinations.
+#    - DNS (kube-dns) to resolve secscan.secscan.svc.cluster.local
+#    - SecScan's pods, port 8000 (policies see the port AFTER the Service's
+#      DNAT, so it is the container port, not the Service port 80)
+#    - the Kubernetes API server (watches, status updates, leader election,
+#      Events). Its address is cluster-specific: the overlay replaces
+#      API_SERVER_CIDR with the real endpoint, e.g. 172.18.0.3/32
+#      (hack/render-overlay.sh). Unrendered, the apply fails - on purpose.
+#
+#    The operator never connects to the scanned sites itself: SecScan does.
+#    So a bug or a hostile HeaderScan cannot turn the operator into an SSRF
+#    proxy - the network would not carry the request.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress
+spec:
+  podSelector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: secscan-operator
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: secscan
+          podSelector:
+            matchLabels:
+              app: secscan
+      ports:
+        - protocol: TCP
+          port: 8000
+    - to:
+        - ipBlock:
+            cidr: API_SERVER_CIDR
+      ports:
+        - protocol: TCP
+          port: 6443

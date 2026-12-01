@@ -18,7 +18,7 @@ func main() {
 		os.Exit(2)
 	}
 	// The path comes from our own Makefile, not from untrusted input.
-	f, err := os.Open(os.Args[1]) //nolint:gosec // G703: dev tool, trusted argument
+	f, err := os.Open(os.Args[1]) // #nosec G304 G703 -- dev tool, the path comes from our Makefile
 
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

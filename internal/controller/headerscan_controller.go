@@ -213,7 +213,7 @@ func (r *HeaderScanReconciler) applyScanResult(hs *secscanv1alpha1.HeaderScan, r
 // applySuccess copies a successful result into the status.
 func (r *HeaderScanReconciler) applySuccess(hs *secscanv1alpha1.HeaderScan, result *secscan.ScanResult) {
 	st := &hs.Status
-	score := int32(result.Score) //nolint:gosec // G115: validated 0..100 by the client
+	score := int32(result.Score) // #nosec G115 -- the client validated 0..100
 	st.Grade = secscanv1alpha1.Grade(result.Grade)
 	st.Score = &score
 	st.MissingHeaders = result.MissingHeaders()

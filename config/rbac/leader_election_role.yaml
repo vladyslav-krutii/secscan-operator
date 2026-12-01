@@ -1,4 +1,10 @@
-# permissions to do leader election.
+# Leader election: only one replica reconciles at a time. A Role (not a
+# ClusterRole): it only works in the operator's own namespace.
+#
+# Trimmed from the kubebuilder scaffold (docs/RBAC.md):
+#  - no ConfigMaps at all: controller-runtime >= 0.16 uses only Leases;
+#  - Leases: get/create/update are what client-go's LeaseLock calls;
+#    list/watch/patch/delete were never used.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -7,34 +13,19 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: leader-election-role
 rules:
-- apiGroups:
-  - ""
-  resources:
-  - configmaps
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-- apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-- apiGroups:
-  - ""
-  resources:
-  - events
-  verbs:
-  - create
-  - patch
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - update
+  # The leader-election library records "became leader" as a core Event.
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch

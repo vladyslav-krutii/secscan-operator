@@ -1,0 +1,131 @@
+# GoReleaser: builds, packages, documents (SBOM) and signs a release.
+# Runs in .github/workflows/release.yml on a v* tag; locally only as a dry
+# run: goreleaser release --snapshot --clean --skip=sign,publish
+#
+# Trust chain of a release (docs/SUPPLY_CHAIN.md):
+#   tag -> release.yml (GitHub OIDC) -> Fulcio certificate for that workflow
+#   -> cosign signature on the image (and on checksums.txt) -> Rekor log
+#   -> Kyverno checks the signer identity before admitting the pod.
+version: 2
+
+project_name: secscan-operator
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  # The operator (controller manager), shipped as a container image.
+  - id: manager
+    main: ./cmd
+    binary: manager
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/vladyslav-krutii/secscan-operator/internal/version.Version={{ .Version }}
+      - -X github.com/vladyslav-krutii/secscan-operator/internal/version.Commit={{ .ShortCommit }}
+    # Same input, same binary: no build-time timestamp in the output.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  # The CLI, shipped as archives for every common OS.
+  - id: secscan
+    main: ./cmd/secscan
+    binary: secscan
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/vladyslav-krutii/secscan-operator/internal/version.Version={{ .Version }}
+      - -X github.com/vladyslav-krutii/secscan-operator/internal/version.Commit={{ .ShortCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: secscan
+    ids: [secscan]
+    name_template: "secscan_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# SBOM per CLI archive, made by Syft (SPDX JSON).
+sboms:
+  - id: archives
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.spdx.json"
+
+# Keyless signature over checksums.txt: it covers every archive and SBOM.
+# --bundle stores signature + certificate + Rekor proof in one file.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - --bundle=${signature}
+      - ${artifact}
+    output: true
+
+# Multi-arch image, built by buildx from the binaries above (no compiler in
+# the image build). sbom: buildx attaches an SPDX SBOM attestation.
+dockers_v2:
+  - id: manager
+    ids: [manager]
+    dockerfile: Dockerfile.goreleaser
+    images:
+      - ghcr.io/vladyslav-krutii/secscan-operator
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms: [linux/amd64, linux/arm64]
+    sbom: true
+    labels:
+      org.opencontainers.image.source: https://github.com/vladyslav-krutii/secscan-operator
+      org.opencontainers.image.title: secscan-operator
+      org.opencontainers.image.description: "Kubernetes operator: HeaderScan CRD grades security headers via the SecScan API"
+      org.opencontainers.image.licenses: MIT
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+
+# Keyless signature on the image index (by digest, never by tag).
+docker_signs:
+  - id: manager
+    cmd: cosign
+    artifacts: images
+    args:
+      - sign
+      - --yes
+      - ${artifact}@${digest}
+    output: true
+
+release:
+  github:
+    owner: vladyslav-krutii
+    name: secscan-operator
+  prerelease: auto
+  footer: |
+    **Verify the image** (keyless, signed by this repository's release workflow):
+
+    ```sh
+    cosign verify ghcr.io/vladyslav-krutii/secscan-operator:{{ .Version }} \
+      --certificate-identity-regexp '^https://github.com/vladyslav-krutii/secscan-operator/\.github/workflows/release\.yml@refs/tags/v' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+    ```
+
+changelog:
+  use: github
+  sort: asc

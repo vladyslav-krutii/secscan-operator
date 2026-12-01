@@ -1,0 +1,18 @@
+# Namespace with Pod Security Admission "restricted" enforced: the API server
+# itself rejects a pod that runs as root, keeps capabilities, mounts host
+# paths or escalates privileges. enforce-version is pinned so a cluster
+# upgrade cannot silently change the rules (same as SecScan's namespace).
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: secscan-operator
+    app.kubernetes.io/managed-by: kustomize
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+  name: system

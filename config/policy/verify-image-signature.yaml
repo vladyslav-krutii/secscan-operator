@@ -1,0 +1,49 @@
+# Only images signed by this repository's RELEASE workflow on a v* tag may
+# run in the operator's namespace. Keyless: no public key to manage; trust is
+# the identity in the Fulcio certificate (which workflow, which ref) plus the
+# OIDC issuer that vouched for it (GitHub Actions), checked against Rekor.
+#
+# A NamespacedImageValidatingPolicy (Kyverno >= 1.16, CEL), the same kind
+# SecScan uses for its own namespace - one pattern across the system.
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedImageValidatingPolicy
+metadata:
+  name: verify-image-signature
+spec:
+  validationActions: ["Deny"]
+  failurePolicy: Fail # Kyverno cannot verify (Rekor down, registry down) -> not admitted
+  webhookConfiguration:
+    timeoutSeconds: 20
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  # Every image in the namespace, not only ours: a sidecar, a debug pod or a
+  # look-alike image from another registry is denied too.
+  matchImageReferences:
+    - glob: "*"
+  validationConfigurations:
+    required: true     # every matched image must pass
+    verifyDigest: true # and be referenced by digest (a tag can be moved)
+    mutateDigest: false
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            # The release workflow of THIS repo, on a version tag. A
+            # signature from any other workflow, branch or repository (even
+            # one of ours, e.g. SecScan's CI) does not match.
+            - subjectRegExp: '^https://github\.com/vladyslav-krutii/secscan-operator/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
+              issuer: https://token.actions.githubusercontent.com
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        images.containers.map(image,
+          verifyImageSignatures(image, [attestors.release])).all(n, n > 0)
+      message: >-
+        image is not signed by github.com/vladyslav-krutii/secscan-operator
+        (.github/workflows/release.yml on a v* tag)

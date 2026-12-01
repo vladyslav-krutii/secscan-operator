@@ -104,7 +104,7 @@ func TestInvalidSpecsAreRejected(t *testing.T) {
 		{"ftp scheme", v1alpha1.HeaderScanSpec{URL: "ftp://example.com"}, "url scheme must be http or https"},
 		{"file scheme", v1alpha1.HeaderScanSpec{URL: "file:///etc/passwd"}, "url"},
 		// Fake credentials: the point is that the CRD rejects them.
-		{"credentials", v1alpha1.HeaderScanSpec{URL: "https://user:secret@example.com"}, "must not contain credentials"}, //nolint:gosec // G101: test data
+		{"credentials", v1alpha1.HeaderScanSpec{URL: "https://user:secret@example.com"}, "must not contain credentials"}, // #nosec G101 -- fake credentials: the test checks the CRD rejects them
 		{"too long", v1alpha1.HeaderScanSpec{URL: "https://example.com/" + strings.Repeat("a", 2048)}, "spec.url"},
 		{"interval 1m", v1alpha1.HeaderScanSpec{URL: "https://example.com", Interval: metav1.Duration{Duration: time.Minute}}, "at least 5m"},
 		{"interval 200h", v1alpha1.HeaderScanSpec{URL: "https://example.com", Interval: metav1.Duration{Duration: 200 * time.Hour}}, "at most 168h"},

@@ -1,0 +1,4 @@
+# The operator's namespace (PSA restricted). Shared by config/default and
+# config/policy, so the Kyverno policy can be applied before any pod exists.
+resources:
+  - namespace.yaml

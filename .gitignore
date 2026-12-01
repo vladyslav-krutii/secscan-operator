@@ -16,3 +16,7 @@ cover.out
 # Local secrets and kubeconfigs never belong in git
 *.kubeconfig
 .env
+
+# Release / scan output
+/dist/
+gosec.sarif
