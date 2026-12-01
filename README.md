@@ -15,7 +15,7 @@ spec:
 status:            # filled in by the operator
   grade: B
   score: 83
-  missingHeaders: [content-security-policy]
+  missingHeaders: [permissions-policy]
 ```
 
 It is the third part of one system:
@@ -24,10 +24,55 @@ It is the third part of one system:
 |---|---|
 | [secscan](https://github.com/vladyslav-krutii/secscan) | FastAPI scanner API: grades headers A–F, SSRF protection, rate limit |
 | **secscan-operator** (this repo) | `HeaderScan` CRD + controller + `secscan` CLI; calls SecScan **only through its public API** |
-| [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Grafana) where both run |
+| [k8s-attack-defense-lab](https://github.com/vladyslav-krutii/k8s-attack-defense-lab) | kind cluster (Calico, PSA restricted, Kyverno, Falco, Prometheus + Grafana) where both run |
 
-> **Status: Phase 6 — security & supply chain.** Hardened deployment, signed
-> releases admitted by Kyverno, security scanners and e2e in CI. See [Roadmap](#roadmap).
+## The system
+
+```mermaid
+flowchart LR
+    subgraph gh["GitHub"]
+        opci["secscan-operator<br/>release.yml"]
+        ssci["secscan<br/>ci.yml"]
+    end
+    ghcr[("GHCR<br/>signed images<br/>+ SBOMs")]
+    opci -- "build, Cosign keyless (OIDC)" --> ghcr
+    ssci -- "build, Cosign keyless (OIDC)" --> ghcr
+
+    subgraph lab["k8s-attack-defense-lab: kind + Calico"]
+        kyv{{"Kyverno: admit only images<br/>signed by the right workflow"}}
+        user([user / Ingress owner]) -- "HeaderScan<br/>or Ingress annotation" --> apis[(K8s API)]
+        subgraph opns["ns secscan-operator-system (PSA restricted)"]
+            op["operator<br/>distroless, read-only"]
+        end
+        subgraph ssns["ns secscan (PSA restricted)"]
+            ss["SecScan API<br/>SSRF guard, rate limit"]
+        end
+        subgraph mon["ns monitoring"]
+            prom["Prometheus"] --> graf["Grafana<br/>dashboard + alerts"]
+        end
+        apis <-- "watch / status / Events" --> op
+        op -- "GET /scan (only allowed egress)" --> ss
+        prom -- "HTTPS /metrics + token<br/>(only allowed ingress)" --> op
+        falco["Falco<br/>runtime detection"]
+    end
+    ghcr -- "pull by digest" --> kyv
+    kyv -.-> op
+    kyv -.-> ss
+    ss -- "public targets only" --> web((Internet sites))
+```
+
+- The **operator** turns a URL in a custom resource into a grade in its
+  status. It never contacts the scanned site itself: its egress policy
+  allows only DNS, SecScan and the API server.
+- **SecScan** does the scanning and owns the decision *what may be scanned*;
+  a private target comes back as the operator's `BlockedByPolicy` condition.
+- The **lab** supplies the guard rails around both: Calico enforces the
+  NetworkPolicies, Kyverno checks every image's keyless signature against
+  the exact workflow that may have signed it, Prometheus and Grafana show
+  grades and fire alerts, Falco watches runtime behaviour.
+
+> **Status: all 7 phases done.** Hardened, signed, tested in CI on the lab's
+> cluster setup and live in the lab. See [Roadmap](#roadmap).
 
 ## The `HeaderScan` resource
 
@@ -230,10 +275,12 @@ into `bin/k8s` on first run.
 | 4 | Ingress auto-discovery | done |
 | 5 | Prometheus metrics, Grafana dashboard, alerts | done |
 | 6 | Least-privilege RBAC, hardened image, supply chain, e2e on kind | done |
-| 7 | Docs: diagram, threat model, interview notes | |
+| 7 | Docs: diagram, threat model, interview notes | done |
 
 ## Docs
 
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) — STRIDE per trust boundary: the operator as a privileged component
+- [docs/INTERVIEW.md](docs/INTERVIEW.md) — project story, hardest findings, Q&A, demo script (Ukrainian)
 - [docs/SECURITY.md](docs/SECURITY.md) — deployment, network, supply chain; live evidence
 - [docs/RBAC.md](docs/RBAC.md) — every permission and why
 - [docs/DECISIONS.md](docs/DECISIONS.md) — every design decision and why (Ukrainian)
